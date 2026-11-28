@@ -7,7 +7,9 @@
 //!
 //! Lookup order (probed 2026-10-13): the archives, last-loaded first (so a mod archive
 //! shadows vanilla), with exact casing (`coui://ui/MAIN.html` fails in the original);
-//! then loose files on disk, case-insensitively as on Windows. The original looks below
+//! the last archive that has the file gives it, and a copy there that doesn't read is
+//! not replaced by an earlier one (ours, as for the game's other files: what the
+//! original does isn't probed); then loose files on disk, case-insensitively as on Windows. The original looks below
 //! the install folder; we read only the data folder (user, 2026-11-01), so
 //! `coui://data/<path>` and `coui://<path>` are both the data folder's `<path>`. A query
 //! (`?reload=…`) is ignored. (Chromium lowercases the first segment, the URL host; no
@@ -76,20 +78,23 @@ impl UiFiles {
 	}
 
 	/// The bytes of `path` (an archive path such as `ui/main.html`), or `None`.
+	///
+	/// The archives and the loose files see one path ([`normalise`]): `ui\main.html`
+	/// (a page's `%5C`) is the archive entry `ui/main.html` as it is the loose file, so
+	/// the last archive's copy wins over a loose one either way, and a name refused for
+	/// a loose file is refused for an archive entry too.
 	pub fn read(&self, path: &str) -> Option<Vec<u8>> {
-		let path = path.trim_start_matches('/');
-		if path.is_empty() {
-			return None;
-		}
+		let path = normalise(path)?;
 		{
 			let mut archives = self.archives.lock().unwrap_or_else(|e| e.into_inner());
-			for archive in archives.iter_mut().rev() {
-				if let Some(bytes) = archive.read(path) {
-					return Some(bytes);
-				}
+			// The last archive's copy is the file, as for the game's other files: one
+			// that doesn't read (logged) isn't replaced by an earlier archive's or a
+			// loose one.
+			if let Some(archive) = archives.iter_mut().rev().find(|archive| archive.contains(&path)) {
+				return archive.read_or_report(&path);
 			}
 		}
-		self.read_loose(path)
+		self.read_loose(&path)
 	}
 
 	/// A loose file in the data folder, matching each segment case-insensitively if the
@@ -118,6 +123,17 @@ impl UiFiles {
 		}
 		std::fs::read(current).ok()
 	}
+}
+
+/// `path` as the archives and the loose files look it up: either slash separates (the
+/// original's URL parser turns a `\` into `/`, and it opens loose files as Windows
+/// paths), leading slashes are dropped and every name must be a [`plain_name`]; `None`
+/// for a path that isn't one. The original reads a `%5C` as a name's character for XHR
+/// and decodes it for images; we take it as a slash for both.
+fn normalise(path: &str) -> Option<String> {
+	let path = path.replace('\\', "/");
+	let path = path.trim_start_matches('/');
+	(!path.is_empty() && path.split('/').all(plain_name)).then(|| path.to_string())
 }
 
 /// The names a loose file's `path` goes through below the data folder, or `None` if it
@@ -309,6 +325,93 @@ mod tests {
 			assert_eq!(files.read("data/gfx/..\\..\\outside.txt"), None, "a separator in a name");
 		}
 		assert_eq!(files.read("data\\gfx\\FONTS/cinzel.ttf").as_deref(), Some(&b"font"[..]), "mixed slashes");
+		std::fs::remove_dir_all(game).unwrap();
+	}
+
+	/// A zip of stored `entries` (name, compression method, data), CRC 0: an empty entry
+	/// stored reads, any other doesn't.
+	fn zip(path: &std::path::Path, entries: &[(&str, u16, &[u8])]) {
+		let (mut out, mut dir) = (Vec::new(), Vec::new());
+		for &(name, method, data) in entries {
+			let at = out.len() as u32;
+			let common = |out: &mut Vec<u8>| {
+				for v in [20u16, 0, method, 0, 0x21] {
+					out.extend_from_slice(&v.to_le_bytes());
+				}
+				for v in [0u32, data.len() as u32, data.len() as u32] {
+					out.extend_from_slice(&v.to_le_bytes());
+				}
+				out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+			};
+			out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+			common(&mut out);
+			out.extend_from_slice(&0u16.to_le_bytes());
+			out.extend_from_slice(name.as_bytes());
+			out.extend_from_slice(data);
+			dir.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+			dir.extend_from_slice(&20u16.to_le_bytes());
+			common(&mut dir);
+			dir.extend_from_slice(&[0; 12]);
+			dir.extend_from_slice(&at.to_le_bytes());
+			dir.extend_from_slice(name.as_bytes());
+		}
+		let dir_at = out.len() as u32;
+		out.extend_from_slice(&dir);
+		out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+		out.extend_from_slice(&[0; 4]);
+		for _ in 0..2 {
+			out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+		}
+		out.extend_from_slice(&(dir.len() as u32).to_le_bytes());
+		out.extend_from_slice(&dir_at.to_le_bytes());
+		out.extend_from_slice(&0u16.to_le_bytes());
+		std::fs::write(path, out).unwrap();
+	}
+
+	#[test]
+	fn a_mods_file_that_doesnt_read_is_not_replaced_by_an_earlier_copy() {
+		let game = std::env::temp_dir().join(format!("bb-coui-unreadable-{}", std::process::id()));
+		std::fs::create_dir_all(game.join("data/ui")).unwrap();
+		std::fs::write(game.join("data/ui/both.js"), b"loose").unwrap();
+		std::fs::write(game.join("data/ui/loose.js"), b"loose").unwrap();
+		let (vanilla, modded) = (game.join("data/data_001.dat"), game.join("data/mod_a.zip"));
+		zip(&vanilla, &[("ui/both.js", 0, b""), ("ui/vanilla.js", 0, b"")]);
+		// Method 12 (bzip2): listed, and not read by this build.
+		zip(&modded, &[("ui/both.js", 12, b"the mod's")]);
+		let files = super::UiFiles::open(&[vanilla, modded], Some(game.join("data"))).unwrap();
+		assert_eq!(files.read("ui/both.js"), None, "the mod's copy is the file");
+		assert_eq!(files.read("ui/vanilla.js").as_deref(), Some(&b""[..]));
+		assert_eq!(files.read("ui/loose.js").as_deref(), Some(&b"loose"[..]), "no archive has it");
+		std::fs::remove_dir_all(game).unwrap();
+	}
+
+	/// A path with `\\` in it (a page's `%5C`) is the same file in an archive as on
+	/// disk: the archive's copy wins over a loose one, and a refused name is refused for
+	/// both.
+	#[test]
+	fn backslashes_name_the_same_file_in_archives_and_on_disk() {
+		let game = std::env::temp_dir().join(format!("bb-coui-backslash-{}", std::process::id()));
+		std::fs::create_dir_all(game.join("data/ui")).unwrap();
+		std::fs::write(game.join("data/ui/both.js"), b"loose").unwrap();
+		std::fs::write(game.join("data/ui/loose.js"), b"loose").unwrap();
+		// On Windows `nul.js` is the NUL device: no file can have that name there.
+		#[cfg(not(windows))]
+		std::fs::write(game.join("data/ui/nul.js"), b"loose").unwrap();
+		let archive = game.join("data/data_001.dat");
+		zip(&archive, &[("ui/both.js", 0, b""), ("ui/nul.js", 0, b"")]);
+		let files = super::UiFiles::open(&[archive], Some(game.join("data"))).unwrap();
+		for url in ["coui://ui/both.js", "coui://ui%5Cboth.js", "coui://%5Cui%5Cboth.js"] {
+			let path = url_to_path(url).unwrap();
+			assert_eq!(files.read(&path).as_deref(), Some(&b""[..]), "{url}: the archive's copy");
+		}
+		for url in ["coui://ui/loose.js", "coui://ui%5Cloose.js", "coui://data%5Cui%5Cloose.js"] {
+			let path = url_to_path(url).unwrap();
+			assert_eq!(files.read(&path).as_deref(), Some(&b"loose"[..]), "{url}: no archive has it");
+		}
+		for url in ["coui://ui/nul.js", "coui://ui%5Cnul.js", "coui://ui/both.js%5C", "coui://ui%5C..%5Cui/both.js"] {
+			let path = url_to_path(url).unwrap();
+			assert_eq!(files.read(&path), None, "{url}: refused in the archive and on disk");
+		}
 		std::fs::remove_dir_all(game).unwrap();
 	}
 
