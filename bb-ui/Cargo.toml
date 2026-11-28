@@ -75,6 +75,11 @@ harness = false
 required-features = ["cef"]
 
 [[test]]
+name = "page_faults_ui"
+harness = false
+required-features = ["cef"]
+
+[[test]]
 name = "update_fetch_ui"
 harness = false
 required-features = ["cef"]

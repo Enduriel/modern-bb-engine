@@ -72,6 +72,9 @@
 	// due.
 	var held = [];
 	var holding = false;
+	// The held timers a turn is running, those run already and those still to run: one
+	// of them may clear another, which then never runs.
+	var turn = [];
 
 	// A held timer's handler is reported as the browser reports a task's: an uncaught
 	// error (the console's "Uncaught …", `window.onerror`) without stopping the others.
@@ -93,6 +96,11 @@
 
 	function release(handle) {
 		held = held.filter(function (h) { return h.handle !== handle; });
+		turn.forEach(function (h) {
+			if (h.handle === handle) {
+				h.cleared = true;
+			}
+		});
 	}
 
 	window.setTimeout = function setTimeout(handler, delay) {
@@ -146,13 +154,19 @@
 		value: function (frame) {
 			var due = held;
 			held = [];
+			turn = due;
 			holding = frame === 'frame';
 			due.forEach(function (h) {
+				// Cleared by a timer that ran before it in this turn.
+				if (h.cleared) {
+					return;
+				}
 				ran = true;
 				running = h.run;
 				runner.dispatchEvent(new Event('run'));
 			});
 			running = null;
+			turn = [];
 			return '';
 		},
 		enumerable: false
