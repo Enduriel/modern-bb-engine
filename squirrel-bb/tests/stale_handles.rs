@@ -146,3 +146,73 @@ fn the_navigators_path_from_a_map_that_is_gone() {
 		)
 		.expect("the old path is dropped");
 }
+
+/// Every member of a world tile kept across a smaller `World.resizeScene` and a same-size
+/// one, and every native that takes a world tile. `World.clearTiles` keeps the tiles, and
+/// their handles.
+#[test]
+fn world_tiles_from_a_map_that_is_gone() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			::World.resizeScene(40, 40);
+			local t = ::World.getTileSquare(30, 30);
+			::World.clearTiles();
+			assert(t.Type == 0 && t.SquareCoords.X == 30);
+			local check = function( t ) {
+				local live = ::World.getTileSquare(1, 1);
+				foreach (f in [
+					@() t.Type, @() t.IsFlipped, @() t.HasRoad, @() t.ID, @() t.X, @() t.Coords, @() t.SquareCoords, @() t.Pos,
+					function() { t.Type = 1; }, function() { t.IsFlipped = true; }, function() { t.HasRoad = true; },
+					@() t.getNextTile(0), @() t.hasNextTile(0), @() t.getDistanceTo(live), @() live.getDistanceTo(t),
+					@() t.getDistanceTo(1, 1), @() t.isSameTileAs(live), @() live.isSameTileAs(t),
+					@() t.getPosBetweenThisAnd(live), @() t.getTileBetweenThisAnd(live),
+					@() t.getSurroundingTilesOfType(1), @() t.getSurroundingTilesNotOfType(1),
+					@() t.getDirectionTo(live), @() live.getDirectionTo(t), @() t.getDirection8To(live),
+					@() t.spawnDetail("x", 0, 0), @() t.setBrush("x"), @() t.resetBrush(), @() t.getBrush(),
+					@() t.clear(), @() t.clearAllBut(1), @() t.hasDetailType(1),
+					@() ::World.queryTilesInRange(t, 1, 2, function( _t, _d ) {}, null),
+					@() ::World.findNextRegion(t, 3, 0), @() ::World.findNextTileOfType(t, 3, 1, {}),
+					@() ::World.getNavigator().findPath(t, live, ::World.getNavigator().createSettings(), 0),
+					@() ::World.getNavigator().findPath(live, t, ::World.getNavigator().createSettings(), 0),
+					@() ::World.getCamera().moveToTile(t),
+				]) {
+					assert(::stale(f));
+				}
+			};
+			// Smaller: the old index is past the new map's end.
+			::World.resizeScene(10, 10);
+			check(t);
+			// The same size: the old index names a tile of the new map.
+			local u = ::World.getTileSquare(3, 3);
+			::World.resizeScene(10, 10);
+			check(u);
+			local v = ::World.getTileSquare(3, 3);
+			v.Type = 2;
+			assert(::World.getTileSquare(3, 3).Type == 2 && v.getDistanceTo(v.getNextTile(0)) == 1);
+			"#,
+			"world_tiles",
+		)
+		.expect("every native refuses a world tile of a map that is gone");
+}
+
+/// A world query whose callback resizes the map stops with the error.
+#[test]
+fn a_query_whose_callback_resizes_the_world_map() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			::World.resizeScene(20, 20);
+			local seen = 0;
+			assert(::stale(@() ::World.queryTilesInRange(::World.getTileSquare(10, 10), 1, 3, function( _t, _d ) {
+				seen++;
+				::World.resizeScene(2, 2);
+			}, null)));
+			assert(seen == 1);
+			"#,
+			"world_query",
+		)
+		.expect("the query stops at the map that is gone");
+}

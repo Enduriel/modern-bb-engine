@@ -87,9 +87,9 @@ fn entity_pos(vm: &SQVM, entity: &WorldEntity) -> Option<(f32, f32)> {
 }
 
 /// A world tile's centre.
-fn tile_pos(tile: &Native<WorldTile>) -> (f32, f32) {
-	let (x, y) = tile.0.world_pos();
-	(x as f32, y as f32)
+fn tile_pos(tile: &Native<WorldTile>, native: &str) -> Result<(f32, f32), String> {
+	let (x, y) = tile.0.world_pos(native)?;
+	Ok((x as f32, y as f32))
 }
 
 /// The world point under a pixel.
@@ -132,13 +132,19 @@ fn build_class(vm: &mut SQVM, camera: &WorldCamera, callbacks: &WorldCameraCallb
 				c.0.borrow_mut().glide(p, GLIDE_SPEED, true, 0.0);
 			}
 		})
-		.method("moveToTile", |c: &mut CameraHandle, tile: Native<WorldTile>| c.0.borrow_mut().glide(tile_pos(&tile), GLIDE_SPEED, true, 0.0))
+		.method("moveToTile", |c: &mut CameraHandle, tile: Native<WorldTile>| -> Result<(), String> {
+			let p = tile_pos(&tile, "WorldCamera.moveToTile")?;
+			c.0.borrow_mut().glide(p, GLIDE_SPEED, true, 0.0);
+			Ok(())
+		})
 		.method("jumpTo", |c: &mut CameraHandle, vm: &SQVM, entity: WorldEntity| {
 			if let Some(p) = entity_pos(vm, &entity) {
 				c.0.borrow_mut().set_pos(p);
 			}
 		})
-		.method("isMovingToTile", |c: &mut CameraHandle, tile: Native<WorldTile>| c.0.borrow().target() == tile_pos(&tile))
+		.method("isMovingToTile", |c: &mut CameraHandle, tile: Native<WorldTile>| -> Result<bool, String> {
+			Ok(c.0.borrow().target() == tile_pos(&tile, "WorldCamera.isMovingToTile")?)
+		})
 		.method("zoomTo", |c: &mut CameraHandle, zoom: f64, speed: f64| {
 			c.0.borrow_mut().zoom_to(zoom as f32, speed as f32)
 		})
