@@ -58,7 +58,7 @@ pub use native::{
 	BattleCamera, BattleMotion, Color, DLC_SCRIPTS, ExactClock, ExtensionSection, LogLevel, NativeConfig, SaveFormat, SaveSystem, compare_original_saves, original_save_name, TimeService, UiBridge, UiCall, UiFrontend, Vec2f, Vec2i,
 	WorldGrid, install_logging, install_natives, installed_dlc,
 };
-pub use source::{LoadedScript, ScriptSource};
+pub use source::{LoadFailure, LoadedScript, ScriptSource};
 pub use input_events::{KeyInput, MouseInput};
 pub use key_queue::QueuedInput;
 pub use state_stack::RootState;

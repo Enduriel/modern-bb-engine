@@ -12,6 +12,16 @@ pub enum LoadedScript {
 	Bytecode(Vec<u8>),
 }
 
+/// A script's file that is there but can't be loaded (see
+/// [`ScriptSource::load_failure`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailure {
+	/// The file, as a player finds it: its path, and the archive it is in.
+	pub file: String,
+	/// Why it can't be loaded.
+	pub reason: String,
+}
+
 /// Resolves a script path (no extension, e.g. `scripts/entity/tactical/actor`) to
 /// its contents.
 ///
@@ -27,6 +37,14 @@ pub trait ScriptSource {
 	/// Return the script at `path` (as source or bytecode), or `None` if no file
 	/// provides it.
 	fn load(&self, path: &str) -> Option<LoadedScript>;
+
+	/// Why [`load`](Self::load) gave `None` for `path` although a file provides the
+	/// script: the file can't be read, or isn't code this engine can take. `None` when no
+	/// file provides it (the default: a source whose files always load).
+	fn load_failure(&self, path: &str) -> Option<LoadFailure> {
+		let _ = path;
+		None
+	}
 
 	/// List every file under `prefix`, **recursively**, as extension-less paths (a
 	/// script's is its `load`-able path) in deterministic (lexicographic) order — or

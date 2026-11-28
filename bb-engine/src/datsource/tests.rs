@@ -2,6 +2,7 @@ use squirrel_bb::{LoadedScript, ScriptSource};
 
 use super::*;
 use crate::test_game::{Game, MID, NEW, OLD};
+use crate::vfs::raw_zip::RawEntry;
 
 /// The file `path`'s script loads from, and the label of where: "data" or the archive's
 /// file name.
@@ -79,4 +80,30 @@ fn loose_scripts_compare_by_their_file_times() {
 	assert_eq!(chosen(&game, "scripts/g"), pair("scripts/g.cnut", "data"));
 	assert_eq!(chosen(&game, "scripts/m"), pair("scripts/m.cnut", "data"));
 	assert_eq!(chosen(&game, "scripts/none"), None);
+}
+
+#[test]
+fn a_script_whose_file_doesnt_load_is_not_a_missing_script() {
+	let mut game = Game::new("load-failure");
+	game.zip("mod_a.zip", &[("scripts/text.cnut", b"source, renamed", MID), ("scripts/fine.nut", b"x <- 1", MID)])
+		// A compression this build doesn't read, and a compiled script cut short.
+		.raw_zip("mod_b.zip", &[RawEntry::stored("scripts/packed.nut", b"x <- 1").method(12), RawEntry::stored("scripts/cut.cnut", &[0xFA, 0xFA, b'R', b'I'])])
+		.loose("data/scripts/loose.cnut", b"not bytecode", 2021);
+	let source = game.source();
+	let failure = |path: &str| {
+		assert!(source.load(path).is_none(), "{path} loads");
+		source.load_failure(path).unwrap_or_else(|| panic!("{path}: no reason"))
+	};
+	let text = failure("scripts/text");
+	assert!(text.file.starts_with("\"scripts/text.cnut\" in \"") && text.file.ends_with("mod_a.zip\""), "{}", text.file);
+	assert_eq!(text.reason, "not a compiled closure (missing 0xFAFA tag)");
+	let packed = failure("scripts/packed");
+	assert!(packed.file.starts_with("\"scripts/packed.nut\" in \"") && packed.file.ends_with("mod_b.zip\""), "{}", packed.file);
+	assert!(packed.reason.contains("damaged, or packed in a way"), "{}", packed.reason);
+	assert_eq!(failure("scripts/cut").reason, "unexpected end of cnut");
+	let loose = failure("scripts/loose");
+	assert!(loose.file.ends_with("loose.cnut\"") && !loose.file.contains(" in "), "{}", loose.file);
+	// A script that loads, and one no file provides, have no failure.
+	assert!(source.load("scripts/fine").is_some() && source.load_failure("scripts/fine").is_none());
+	assert!(source.load("scripts/none").is_none() && source.load_failure("scripts/none").is_none());
 }

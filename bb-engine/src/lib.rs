@@ -43,6 +43,7 @@ mod test_game;
 #[cfg(test)]
 mod this_install;
 pub mod transcode;
+mod unreadable;
 pub mod vfs;
 
 pub use bb_test_core::{game_queue, install};

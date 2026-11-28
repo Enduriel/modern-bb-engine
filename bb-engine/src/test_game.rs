@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::datsource::DatScriptSource;
 use crate::mounts::Mounts;
+use crate::vfs::raw_zip::{self, RawEntry};
 
 pub(crate) const OLD: (u16, u8) = (2000, 1);
 pub(crate) const MID: (u16, u8) = (2020, 1);
@@ -37,6 +38,14 @@ impl Game {
 			zip.write_all(bytes).unwrap();
 		}
 		zip.finish().unwrap();
+		self.archives.push(path);
+		self
+	}
+
+	/// Add an archive in `data/` written by hand (see [`raw_zip`]).
+	pub(crate) fn raw_zip(&mut self, name: &str, entries: &[RawEntry]) -> &mut Game {
+		let path = self.root.join("data").join(name);
+		std::fs::write(&path, raw_zip::bytes(b"", entries)).unwrap();
 		self.archives.push(path);
 		self
 	}

@@ -19,12 +19,13 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use squirrel_bb::{LoadedScript, ScriptSource};
+use squirrel_bb::{LoadFailure, LoadedScript, ScriptSource};
 
 use crate::load_order;
 use crate::mounts::{self, Mounts};
 use crate::script_cache::{CacheKey, ScriptCache};
 use crate::transcode::transcode_cnut;
+use crate::unreadable;
 use crate::vfs::DatArchive;
 
 /// Whether a script's `.nut`, last modified at `nut` (Unix seconds), is loaded over its
@@ -127,21 +128,28 @@ impl DatScriptSource {
 	}
 
 	/// The script `path` (without its extension), as [`Self::script_file`] picks it, with a
-	/// compile `context` for the cache.
-	fn load_script(&self, path: &str, context: Option<&dyn Fn() -> u64>) -> Option<LoadedScript> {
+	/// compile `context` for the cache. `Ok(None)` if no file provides it; an error if
+	/// the file that does can't be loaded.
+	fn load_script(&self, path: &str, context: Option<&dyn Fn() -> u64>) -> Result<Option<LoadedScript>, LoadFailure> {
 		let mut archives = self.archives.borrow_mut();
-		let (name, place) = self.script_file(&archives, path)?;
-		match (name.ends_with(".nut"), place) {
-			(true, Place::Dir(file)) => std::fs::read(file).ok().map(LoadedScript::Source),
-			(true, Place::Archive(i)) => self.load_nut(&mut archives[i], &name, context),
-			(false, Place::Dir(file)) => transcode_cnut(&std::fs::read(file).ok()?).ok().map(LoadedScript::Bytecode),
-			(false, Place::Archive(i)) => self.load_cnut(&mut archives[i], &name),
-		}
+		let Some((name, place)) = self.script_file(&archives, path) else {
+			return Ok(None);
+		};
+		let script = match (name.ends_with(".nut"), place) {
+			(true, Place::Dir(file)) => LoadedScript::Source(read_loose(&file)?),
+			(true, Place::Archive(i)) => self.load_nut(&mut archives[i], &name, context)?,
+			(false, Place::Dir(file)) => {
+				let bytecode = transcode_cnut(&read_loose(&file)?).map_err(|reason| LoadFailure { file: format!("\"{}\"", file.display()), reason })?;
+				LoadedScript::Bytecode(bytecode)
+			}
+			(false, Place::Archive(i)) => self.load_cnut(&mut archives[i], &name)?,
+		};
+		Ok(Some(script))
 	}
 
 	/// The `.nut` source `nut` from `archive`. With a cache and a compile `context`,
 	/// bytecode an identical earlier compile left there instead.
-	fn load_nut(&self, archive: &mut DatArchive, nut: &str, context: Option<&dyn Fn() -> u64>) -> Option<LoadedScript> {
+	fn load_nut(&self, archive: &mut DatArchive, nut: &str, context: Option<&dyn Fn() -> u64>) -> Result<LoadedScript, LoadFailure> {
 		if let (Some(cache), Some(context)) = (&self.cache, context)
 			&& let Some((crc32, size)) = archive.entry_meta(nut)
 		{
@@ -155,19 +163,22 @@ impl DatScriptSource {
 				context: context(),
 			};
 			if let Some(bytecode) = cache.get(&key) {
-				return Some(LoadedScript::Bytecode(bytecode));
+				return Ok(LoadedScript::Bytecode(bytecode));
 			}
 		}
-		archive.read(nut).map(LoadedScript::Source)
+		read_entry(archive, nut).map(LoadedScript::Source)
 	}
 
 	/// The compiled `cnut` from `archive`, transcoded to our format (through the cache,
 	/// if any).
-	fn load_cnut(&self, archive: &mut DatArchive, cnut: &str) -> Option<LoadedScript> {
-		let Some(cache) = &self.cache else {
-			return transcode_cnut(&archive.read(cnut)?).ok().map(LoadedScript::Bytecode);
+	fn load_cnut(&self, archive: &mut DatArchive, cnut: &str) -> Result<LoadedScript, LoadFailure> {
+		let transcode = |archive: &mut DatArchive| {
+			let bytes = read_entry(archive, cnut)?;
+			transcode_cnut(&bytes).map_err(|reason| LoadFailure { file: unreadable::file(cnut, archive.path()), reason })
 		};
-		let (crc32, size) = archive.entry_meta(cnut)?;
+		let (Some(cache), Some((crc32, size))) = (&self.cache, archive.entry_meta(cnut)) else {
+			return transcode(archive).map(LoadedScript::Bytecode);
+		};
 		let archive_path = archive.path().to_path_buf();
 		let key = CacheKey {
 			kind: "cnut",
@@ -178,17 +189,31 @@ impl DatScriptSource {
 			context: 0,
 		};
 		if let Some(bytecode) = cache.get(&key) {
-			return Some(LoadedScript::Bytecode(bytecode));
+			return Ok(LoadedScript::Bytecode(bytecode));
 		}
-		let bytecode = transcode_cnut(&archive.read(cnut)?).ok()?;
+		let bytecode = transcode(archive)?;
 		cache.put(&key, &bytecode);
-		Some(LoadedScript::Bytecode(bytecode))
+		Ok(LoadedScript::Bytecode(bytecode))
 	}
+}
+
+/// The loose file at `file`, or why it doesn't read.
+fn read_loose(file: &Path) -> Result<Vec<u8>, LoadFailure> {
+	std::fs::read(file).map_err(|e| LoadFailure { file: format!("\"{}\"", file.display()), reason: e.to_string() })
+}
+
+/// The entry `name` of `archive`, which lists it, or that it doesn't read.
+fn read_entry(archive: &mut DatArchive, name: &str) -> Result<Vec<u8>, LoadFailure> {
+	archive.read(name).ok_or_else(|| LoadFailure { file: unreadable::file(name, archive.path()), reason: unreadable::REASON.to_string() })
 }
 
 impl ScriptSource for DatScriptSource {
 	fn load(&self, path: &str) -> Option<LoadedScript> {
-		self.load_script(path, None)
+		self.load_script(path, None).ok().flatten()
+	}
+
+	fn load_failure(&self, path: &str) -> Option<LoadFailure> {
+		self.load_script(path, None).err()
 	}
 
 	fn caches_compiles(&self) -> bool {
@@ -196,7 +221,7 @@ impl ScriptSource for DatScriptSource {
 	}
 
 	fn load_for(&self, path: &str, context: &dyn Fn() -> u64) -> Option<LoadedScript> {
-		self.load_script(path, Some(context))
+		self.load_script(path, Some(context)).ok().flatten()
 	}
 
 	/// Keep the bytecode compiled from `path`'s `.nut`, when that comes from an archive

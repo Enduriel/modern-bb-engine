@@ -478,6 +478,77 @@ fn a_script_including_a_missing_script_goes_on() {
 	.expect("include of a missing script gives null");
 }
 
+/// A source with one script whose file is there and doesn't load.
+struct Damaged;
+
+/// Held by the tests that read the log through its tap, which is process-wide.
+static LOG_TAP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl squirrel_bb::ScriptSource for Damaged {
+	fn load(&self, _path: &str) -> Option<squirrel_bb::LoadedScript> {
+		None
+	}
+
+	fn load_failure(&self, path: &str) -> Option<squirrel_bb::LoadFailure> {
+		(path == "scripts/damaged").then(|| squirrel_bb::LoadFailure {
+			file: "\"scripts/damaged.cnut\" in \"mod_x.zip\"".to_string(),
+			reason: "unexpected end of cnut".to_string(),
+		})
+	}
+
+	fn list_prefix(&self, _prefix: &str) -> Option<Vec<String>> {
+		None
+	}
+}
+
+#[test]
+fn a_script_whose_file_doesnt_load_is_reported_with_its_file_and_the_reason() {
+	let mut vm = SQVM::new(4096);
+	let modules = ModuleSystem::new(Damaged);
+	modules.install(&mut vm);
+	let err = modules.include(&vm, "scripts/damaged").expect_err("it doesn't load");
+	assert_eq!(err.to_string(), "script file \"scripts/damaged.cnut\" in \"mod_x.zip\" can't be loaded: unexpected end of cnut");
+	let missing = modules.include(&vm, "scripts/missing").expect_err("no such script");
+	assert!(matches!(missing, squirrel_bb::ScriptError::NotFound(_)), "got {missing:?}");
+	// `new` goes on with null, as for a script that isn't there, and logs which file.
+	let _tap = LOG_TAP.lock().unwrap_or_else(|e| e.into_inner());
+	let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+	let seen = rows.clone();
+	squirrel_bb::html_log::set_tap(Some(Box::new(move |_, _, text: &[u8]| seen.lock().unwrap().push(String::from_utf8_lossy(text).into_owned()))));
+	vm.run_script(r#"assert(this.new("scripts/damaged") == null);"#, "new").expect("new gives null");
+	squirrel_bb::html_log::set_tap(None);
+	let rows = rows.lock().unwrap();
+	let named = |row: &&String| row.starts_with("Failed to load script file") && row.contains("scripts/damaged.cnut") && row.contains("mod_x.zip");
+	let row = rows.iter().find(named).unwrap_or_else(|| panic!("no row names the file: {rows:?}"));
+	assert!(row.ends_with("Reason: unexpected end of cnut."), "{row}");
+}
+
+#[test]
+fn a_script_including_a_script_whose_file_doesnt_load_goes_on() {
+	// As for a missing one: preload.nut includes every file in one loop, and Modern
+	// Hooks' `inherit` includes the parent before the engine's `inherit`.
+	let mut vm = SQVM::new(4096);
+	let modules = ModuleSystem::new(Damaged);
+	modules.install(&mut vm);
+	let _tap = LOG_TAP.lock().unwrap_or_else(|e| e.into_inner());
+	let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+	let seen = rows.clone();
+	squirrel_bb::html_log::set_tap(Some(Box::new(move |_, _, text: &[u8]| seen.lock().unwrap().push(String::from_utf8_lossy(text).into_owned()))));
+	let run = vm.run_script(
+		r#"
+		foreach (f in ["scripts/damaged", "scripts/damaged"]) assert(::include(f) == null);
+		::after_damaged <- true;
+		"#,
+		"include",
+	);
+	squirrel_bb::html_log::set_tap(None);
+	run.expect("include of a script that doesn't load gives null");
+	vm.run_script("assert(::after_damaged);", "after").expect("the script went on");
+	let rows = rows.lock().unwrap();
+	let named = rows.iter().filter(|row| row.starts_with("Failed to load script file") && row.contains("scripts/damaged.cnut") && row.ends_with("Reason: unexpected end of cnut.")).count();
+	assert_eq!(named, 2, "{rows:?}");
+}
+
 // A three-level chain mirroring entity → actor → player, for the layout facts probed
 // in the ORIGINAL engine (2026-10-13).
 const L_ENTITY: &str = r#"

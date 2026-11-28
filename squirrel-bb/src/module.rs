@@ -40,7 +40,10 @@ pub(crate) fn include<S: ScriptSource>(
 			.borrow()
 			.source
 			.load_for(&norm, &|| compile_context(vm))
-			.ok_or_else(|| ScriptError::NotFound(norm.clone()))?,
+			.ok_or_else(|| match state.borrow().source.load_failure(&norm) {
+				Some(failure) => ScriptError::Unreadable { file: failure.file, reason: failure.reason },
+				None => ScriptError::NotFound(norm.clone()),
+			})?,
 	};
 
 	let caller = vm.calling_script();
