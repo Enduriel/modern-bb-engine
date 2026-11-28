@@ -349,6 +349,23 @@ impl Code {
 		}
 	}
 
+	/// The name of the parameter or local alive in `register` at instruction `i`, or
+	/// `None` when the register only holds temporaries there.
+	pub fn local_at(&self, register: u8, i: usize) -> Option<String> {
+		let index: HashMap<InstrId, usize> = self.instrs.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+		let at = |a: Anchor| match a {
+			Anchor::At(id) => index[&id],
+			Anchor::End => self.instrs.len(),
+		};
+		self.locals
+			.iter()
+			.rev()
+			.find(|l| l.pos == u64::from(register) && at(l.start) <= i && i <= at(l.end))
+			.map(|l| &l.name)
+			.or_else(|| self.shape.parameters.get(usize::from(register)))
+			.map(|n| n.as_text().map_or_else(|| n.to_string(), |t| t.into_owned()))
+	}
+
 	/// The register of the parameter or local `name` alive at instruction `i`.
 	pub fn register_of(&self, name: &str, i: usize) -> Option<u8> {
 		let index: HashMap<InstrId, usize> = self.instrs.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();

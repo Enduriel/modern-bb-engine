@@ -131,3 +131,69 @@ pub fn args(instr: &Instr) -> [Arg; 4] {
 		Op::Close => [Unused, Reg, Unused, Unused],
 	}
 }
+
+/// The registers `instr` writes in its own frame, read from the VM's interpreter loop.
+/// A `PushTrap`'s register is written only when its handler runs (on the path that
+/// lands there), so it isn't listed ([`Code::last_write`](super::Code::last_write)
+/// counts that landing as a write); neither is anything a call writes in its callee's
+/// frame.
+pub fn writes(instr: &Instr) -> Vec<u8> {
+	let some = |reg: u8| if reg == 0xFF { Vec::new() } else { vec![reg] };
+	match instr.op {
+		Op::Load
+		| Op::LoadInt
+		| Op::LoadFloat
+		| Op::GetK
+		| Op::Move
+		| Op::Delete
+		| Op::Get
+		| Op::Exists
+		| Op::InstanceOf
+		| Op::Eq
+		| Op::Ne
+		| Op::Add
+		| Op::Sub
+		| Op::Mul
+		| Op::Div
+		| Op::Mod
+		| Op::BitW
+		| Op::LoadRoot
+		| Op::GetBase
+		| Op::LoadBool
+		| Op::GetOuter
+		| Op::NewObj
+		| Op::CompArith
+		| Op::Inc
+		| Op::PInc
+		| Op::Cmp
+		| Op::And
+		| Op::Or
+		| Op::Neg
+		| Op::Not
+		| Op::BwNot
+		| Op::Clone
+		| Op::TypeOf
+		| Op::Resume
+		| Op::Closure => vec![instr.arg0],
+		Op::DLoad | Op::DMove => vec![instr.arg0, instr.arg2],
+		Op::PrepCall | Op::PrepCallK => vec![instr.arg0, instr.arg3],
+		Op::TailCall | Op::Call | Op::NewSlot | Op::Set | Op::SetOuter => some(instr.arg0),
+		Op::LoadNulls => (0..instr.arg1.max(0)).map(|k| instr.arg0.wrapping_add(k as u8)).collect(),
+		Op::IncL => vec![instr.arg1 as u8],
+		Op::PIncL => vec![instr.arg0, instr.arg1 as u8],
+		Op::Foreach => vec![instr.arg2, instr.arg2.wrapping_add(1), instr.arg2.wrapping_add(2)],
+		Op::Line
+		| Op::Return
+		| Op::Jmp
+		| Op::JCmp
+		| Op::Jz
+		| Op::AppendArray
+		| Op::Yield
+		| Op::PostForeach
+		| Op::PushTrap
+		| Op::PopTrap
+		| Op::Throw
+		| Op::NewSlotA
+		| Op::Close => Vec::new(),
+	}
+}

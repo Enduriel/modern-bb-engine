@@ -13,9 +13,11 @@
 //! - [`path`]: naming a function inside a script (`"onUse.#0"`) and listing them.
 //! - [`op`], [`operands`]: the opcodes, and what each instruction's operands mean.
 //! - [`code`]: a function's instructions as an editable list, jumps as references.
+//! - [`calls`]: what writes a register, and a call's parts.
 //! - [`disasm`]: code as text.
 //! - [`verify`]: checking code before the VM runs it.
 
+pub mod calls;
 pub mod code;
 pub mod constant;
 pub mod disasm;
@@ -26,8 +28,11 @@ pub mod proto;
 mod stream;
 pub mod verify;
 #[cfg(test)]
+mod calls_tests;
+#[cfg(test)]
 mod tests;
 
+pub use calls::Call;
 pub use code::{Code, CodeError, Instr, InstrId};
 pub use constant::Constant;
 pub use op::Op;
