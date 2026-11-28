@@ -7,7 +7,7 @@
 //!
 //! Skips without the Steam install.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -230,4 +230,90 @@ fn a_kept_section_stays_with_its_campaign() {
 	engine.run_script("::World.State.saveCampaign(\"bb_probe_b\");", "save").expect("save");
 	let b = std::fs::read(file("bb_probe_b")).expect("B's save");
 	assert_ne!(&b[b.len() - 4..], b"BBME", "campaign B's save carries campaign A's section");
+}
+
+/// A section whose save panics while `panics` is set, and whose load panics while
+/// `load_panics` is; it counts the loads it saw through.
+struct Faulty {
+	panics: Cell<bool>,
+	load_panics: Cell<bool>,
+	loads: Cell<u32>,
+}
+
+impl ExtensionSection for Faulty {
+	fn name(&self) -> &str {
+		"test.faulty"
+	}
+
+	fn save(&self, _: &SQVM) -> Result<Option<Vec<u8>>, String> {
+		assert!(!self.panics.get(), "the section can't be saved");
+		Ok(None)
+	}
+
+	fn load(&self, _: &SQVM, _: Option<&[u8]>) -> Result<(), String> {
+		assert!(!self.load_panics.get(), "the section can't be loaded");
+		self.loads.set(self.loads.get() + 1);
+		Ok(())
+	}
+}
+
+/// A save that panics half way is that save's error, raised in the script that asked for
+/// it. It no longer counts as running: the next save is made.
+#[test]
+fn a_save_that_panicked_does_not_stop_the_next() {
+	if !Path::new(harness::STEAM_DATA_DIR).exists() {
+		bb_engine::harness::skip("no Steam install");
+		return;
+	}
+	let folder = Folder(std::env::temp_dir().join(format!("bb-save-panic-{}", std::process::id())));
+	let _ = std::fs::remove_dir_all(&folder.0);
+
+	let engine = harness::open_install(Path::new(harness::STEAM_DATA_DIR)).expect("open install");
+	engine.saves().set_directory(folder.0.clone());
+	harness::boot_menu(&engine).expect("boot the menu");
+	harness::prepare_new_campaign(&engine, "rust-engine-test").expect("prepare the campaign");
+	harness::start_new_campaign(&engine).expect("startNewCampaign");
+	engine.run_script("::World.State.setPause(true);", "pause").expect("pause");
+
+	let faulty = Rc::new(Faulty { panics: Cell::new(true), load_panics: Cell::new(false), loads: Cell::new(0) });
+	engine.saves().add_extension_section(faulty.clone());
+	let error = engine.run_script("::World.save(\"bb_probe_panicked\", null);", "save").expect_err("the save fails");
+	assert!(error.to_string().contains("the section can't be saved"), "{error}");
+	assert!(!folder.0.join("bb_probe_panicked.sav").exists());
+
+	faulty.panics.set(false);
+	engine.run_script("::World.save(\"bb_probe_after\", null);", "save").expect("save");
+	assert!(folder.0.join("bb_probe_after.sav").exists(), "the next save was made");
+}
+
+/// The same for a load: one that panics half way is that load's error, and the next load
+/// is made.
+#[test]
+fn a_load_that_panicked_does_not_stop_the_next() {
+	if !Path::new(harness::STEAM_DATA_DIR).exists() {
+		bb_engine::harness::skip("no Steam install");
+		return;
+	}
+	let folder = Folder(std::env::temp_dir().join(format!("bb-load-panic-{}", std::process::id())));
+	let _ = std::fs::remove_dir_all(&folder.0);
+
+	let engine = harness::open_install(Path::new(harness::STEAM_DATA_DIR)).expect("open install");
+	engine.saves().set_directory(folder.0.clone());
+	harness::boot_menu(&engine).expect("boot the menu");
+	harness::prepare_new_campaign(&engine, "rust-engine-test").expect("prepare the campaign");
+	harness::start_new_campaign(&engine).expect("startNewCampaign");
+	engine.run_script("::World.State.setPause(true);", "pause").expect("pause");
+
+	let faulty = Rc::new(Faulty { panics: Cell::new(false), load_panics: Cell::new(true), loads: Cell::new(0) });
+	engine.saves().add_extension_section(faulty.clone());
+	engine.run_script("::World.State.saveCampaign(\"bb_probe_load\");", "save").expect("save");
+	let error = engine
+		.run_script("::World.State.m.CampaignLoadTime = -100.0; ::World.State.loadCampaign(\"bb_probe_load\");", "load")
+		.expect_err("the load fails");
+	assert!(error.to_string().contains("the section can't be loaded"), "{error}");
+	assert_eq!(faulty.loads.get(), 0);
+
+	faulty.load_panics.set(false);
+	load(&engine, "bb_probe_load");
+	assert_eq!(faulty.loads.get(), 1, "the next load was made");
 }

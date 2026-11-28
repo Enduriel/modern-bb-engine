@@ -126,6 +126,23 @@ struct Inner {
 	presave_pending: Cell<bool>,
 }
 
+/// A save or load running, until dropped: however it ends (an error, or a panic that
+/// its native call turns into one), the next one is not ignored.
+struct Busy<'a>(&'a Cell<bool>);
+
+impl<'a> Busy<'a> {
+	fn start(flag: &'a Cell<bool>) -> Self {
+		flag.set(true);
+		Busy(flag)
+	}
+}
+
+impl Drop for Busy<'_> {
+	fn drop(&mut self) {
+		self.0.set(false);
+	}
+}
+
 /// The format campaigns are saved in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveFormat {
@@ -405,10 +422,8 @@ impl SaveSystem {
 				if inner.busy.get() || inner.presave_pending.get() {
 					return Ok(());
 				}
-				inner.busy.set(true);
-				let result = save_campaign(&inner, &classes, vm, file, label);
-				inner.busy.set(false);
-				result
+				let _busy = Busy::start(&inner.busy);
+				save_campaign(&inner, &classes, vm, file, label)
 			})
 		};
 		// World.load does nothing while a save or load is running (0x4f4ac0).
@@ -419,10 +434,8 @@ impl SaveSystem {
 				if inner.busy.get() {
 					return Ok(());
 				}
-				inner.busy.set(true);
-				let result = load_campaign(&inner, &classes, vm, file);
-				inner.busy.set(false);
-				result
+				let _busy = Busy::start(&inner.busy);
+				load_campaign(&inner, &classes, vm, file)
 			})
 		};
 		// World.presave(): take the save's picture of the world when it's next drawn
