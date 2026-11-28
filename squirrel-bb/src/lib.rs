@@ -43,6 +43,7 @@ pub mod startup;
 mod source;
 mod state;
 mod state_stack;
+mod transpiler;
 pub mod unicode_ranges;
 pub mod ui_client;
 

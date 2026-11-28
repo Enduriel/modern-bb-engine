@@ -77,12 +77,23 @@ pub(crate) fn include<S: ScriptSource>(
 		}
 		LoadedScript::Bytecode(bytes) => vm.load_closure(&bytes),
 	};
+	// Transpilers registered for this script patch its code now, before it runs. They
+	// see its float literals rounded to single precision, as the mods' own scripts
+	// write theirs: a source's `0.1` matches a mod's `0.1` as a `.cnut` file's does. The
+	// patched closure is a new one, which computes in single precision too.
+	let closure = closure.map(|closure| {
+		closure.set_f32_math(vm, true);
+		if state.borrow().transpilers.targets(&norm) {
+			let patched = crate::transpiler::patch(vm, state, &norm, closure);
+			patched.set_f32_math(vm, true);
+			patched
+		} else {
+			closure
+		}
+	});
 	let scope = SqTable::new(vm).to_strong();
 	state.borrow_mut().scopes.insert(norm.clone(), scope.clone());
-	let result = closure.and_then(|closure| {
-		closure.set_f32_math(vm, true);
-		closure.call_with_this(vm, &scope, ())
-	});
+	let result = closure.and_then(|closure| closure.call_with_this(vm, &scope, ()));
 
 	state.borrow_mut().load_stack.pop();
 	result.map_err(ScriptError::Runtime)?;
@@ -217,6 +228,11 @@ impl<S: ScriptSource + 'static> ModuleSystem<S> {
 		self.state.borrow().fonts.get(from..).unwrap_or_default().to_vec()
 	}
 
+	/// Every transpiler failure reported so far (`ModernEngine.Transpiler`), as reported.
+	pub fn transpiler_errors(&self) -> Vec<String> {
+		self.state.borrow().transpilers.errors.clone()
+	}
+
 	/// Load, compile and run the script at `path` (once). Host entry point for the
 	/// `this.include` semantics — e.g. running `preload`.
 	///
@@ -285,5 +301,6 @@ impl<S: ScriptSource> ModuleSystem<S> {
 		st.included.clear();
 		st.scopes.clear();
 		st.class_natives = None;
+		st.transpilers = Default::default();
 	}
 }
