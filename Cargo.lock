@@ -316,7 +316,6 @@ dependencies = [
  "jiff",
  "squirrel",
  "squirrel-bb",
- "steamlocate",
  "zip",
 ]
 
@@ -360,6 +359,9 @@ dependencies = [
 [[package]]
 name = "bb-test-core"
 version = "0.1.0"
+dependencies = [
+ "steamlocate",
+]
 
 [[package]]
 name = "bb-ui"

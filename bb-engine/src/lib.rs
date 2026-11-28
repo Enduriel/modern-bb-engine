@@ -16,7 +16,7 @@
 //!   * [`game_queue`] — a turn for the headless game display (bb-test-core's)
 //!   * [`mod_corpus`] — the reference mod corpus the corpus tests mount, pinned by hash
 //!   * [`heap`] — the C heap's usage, for the memory tests and tools
-//!   * [`install`] — finding the player's copy of the game (overrides, the chosen folder, Steam)
+//!   * [`install`] — finding the player's copy of the game (overrides, the chosen folder, Steam; bb-test-core's)
 //!   * [`script_profile`] — reports of where the scripts' time goes, by function and mod
 //!   * [`overrides`] — files one mod provides and another replaces, logged at startup
 //!
@@ -30,7 +30,6 @@ pub mod datsource;
 pub mod files;
 pub mod harness;
 pub mod heap;
-pub mod install;
 pub mod load_order;
 pub mod log_files;
 pub mod mod_corpus;
@@ -41,10 +40,12 @@ pub mod script_profile;
 pub mod tactical_player;
 #[cfg(test)]
 mod test_game;
+#[cfg(test)]
+mod this_install;
 pub mod transcode;
 pub mod vfs;
 
-pub use bb_test_core::game_queue;
+pub use bb_test_core::{game_queue, install};
 pub use datsource::DatScriptSource;
 pub use script_cache::ScriptCache;
 pub use transcode::transcode_cnut;

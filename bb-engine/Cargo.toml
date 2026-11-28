@@ -18,12 +18,8 @@ zip = { version = "1.1.4", default-features = false, features = ["deflate"] }
 # Local time for the archived logs' zip entries, and their names' UTC stamps (already
 # squirrel-bb's, with the same features).
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
-# Finding the game's Steam install: Steam's folder, its libraries and the game's in them
-# (`install::steam`). Pinned: what it reads is Steam's
-# own files, whose handling we check against this version.
-steamlocate = "=2.1.1"
-# The game queue and the mods a run on the original sets aside, shared with the mod
-# test runner (bb-test, a submodule: its own repository).
+# Finding the game's install, the game queue and the mods a run on the original sets
+# aside, shared with the mod test runner (bb-test, a submodule: its own repository).
 bb-test-core = { path = "../bb-test/bb-test-core" }
 # SHA-256 (std only), for the reference mod corpus's pins (`mod_corpus`).
 bb-sha256 = { path = "../bb-sha256" }
