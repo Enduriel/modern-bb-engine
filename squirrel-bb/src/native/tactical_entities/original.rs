@@ -81,11 +81,7 @@ fn sprite_entry(name: &str, s: &UnitSpriteData, sprites: &Sprites) -> SpriteEntr
 impl TacticalEntities {
 	/// Forget every unit and roster (the original's `World.clear` before a load).
 	pub(crate) fn clear_for_load(&self) {
-		let mut m = self.machine.borrow_mut();
-		m.shakes.clear();
-		m.rosters.clear();
-		m.units.clear();
-		m.by_identity.clear();
+		self.machine.borrow_mut().forget_units();
 	}
 
 	/// Re-create the unit of script `path` saved as `head` + `native` (it joins its

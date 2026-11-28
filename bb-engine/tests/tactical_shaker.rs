@@ -3,7 +3,7 @@
 //! (7 × 6 units, 0.08 s out, 0.4 s back, on virtual time), flashing the hit sprites; a
 //! dodge goes the same way turned 45° to one side; a shake on a shaking unit is ignored;
 //! `cancel` puts the unit back at once. The renderer sees the moved unit and the flash in
-//! the battle's scene.
+//! the battle's scene. A load forgets the shakes with the units they moved.
 //!
 //! Skips without the Steam install.
 
@@ -189,4 +189,57 @@ fn units_keep_and_fade_their_colours() {
 	.unwrap()
 	.unwrap();
 	assert_eq!(scaled, "false 1.5 true 2", "halfway, then there");
+}
+
+/// A campaign loaded while a unit shakes (our own save layout's load, as the original
+/// layout's): the shakes go with the units, so the next `Tactical.update()` doesn't move
+/// whichever loaded unit took the shaken one's place (or none: the battle's units are
+/// more than the save's).
+#[test]
+fn a_load_forgets_the_shakes_with_their_units() {
+	let dir = Path::new(harness::STEAM_DATA_DIR);
+	if !dir.exists() {
+		bb_engine::harness::skip(format!("{} not present", dir.display()));
+		return;
+	}
+	for format in [squirrel_bb::SaveFormat::Own, squirrel_bb::SaveFormat::Original] {
+		let engine = harness::open_install(dir).expect("open install");
+		harness::boot_menu(&engine).expect("boot the menu");
+		harness::prepare_new_campaign(&engine, "rust-engine-test").expect("prepare the campaign");
+		harness::start_new_campaign(&engine).expect("startNewCampaign");
+		harness::unpause_world(&engine).expect("unpause");
+		for frame in 0..60 {
+			harness::run_frame(&engine, 1000.0 / 60.0).unwrap_or_else(|e| panic!("world frame {frame}: {e}"));
+		}
+		engine.saves().set_format(format);
+		engine.run_script("::World.State.saveCampaign(\"bb_probe_shaking\");", "save").expect("save");
+		harness::engage_nearest_hostile(&engine).expect("engage");
+		let in_battle = "(\"State\" in ::Tactical) && ::Tactical.State != null && !::LoadingScreen.isVisible() && ::Tactical.Entities.getInstancesOfFaction(::Const.Faction.Player).len() > 0";
+		for _ in 0..3_000 {
+			if player::eval_i64(&engine, &format!("({in_battle}) ? 1 : 0")).unwrap() == Some(1) {
+				break;
+			}
+			harness::run_frame(&engine, 1000.0 / 60.0).unwrap();
+		}
+		// The battle's last unit shakes: no roster holds it, so no loaded unit has its
+		// place among the records.
+		let units = engine.tactical_entities().unit_count();
+		engine
+			.run_script(
+				"local all = ::Tactical.Entities.getAllInstancesAsArray(); \
+				 local last = all[0]; \
+				 foreach (e in all) if (e.getID() > last.getID()) last = e; \
+				 local from = null; \
+				 for (local d = 0; d < 6 && from == null; d++) if (last.getTile().hasNextTile(d)) from = last.getTile().getNextTile(d); \
+				 ::Tactical.getShaker().shake(last, from, 2);",
+				"shake",
+			)
+			.expect("shake");
+		assert_eq!(engine.tactical_entities().shake_count(), 1, "{format:?}: a unit shakes");
+		harness::run_frame(&engine, 1000.0 / 60.0).expect("a frame of the shake");
+		engine.run_script("::World.load(\"bb_probe_shaking\");", "load").expect("load");
+		assert!(engine.tactical_entities().unit_count() < units, "{format:?}: the battle's units are gone");
+		assert_eq!(engine.tactical_entities().shake_count(), 0, "{format:?}: the load forgot the shake");
+		engine.run_script("::Tactical.update();", "update").expect("the next update");
+	}
 }

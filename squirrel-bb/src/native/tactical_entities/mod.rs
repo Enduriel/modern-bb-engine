@@ -224,6 +224,17 @@ struct TacticalMachine {
 }
 
 impl TacticalMachine {
+	/// Forget every unit and roster, as a load does before it makes the save's (nothing
+	/// runs for them), with the shakes, which name their units by their place among the
+	/// records.
+	fn forget_units(&mut self) {
+		self.shakes.clear();
+		self.ended_shakes.clear();
+		self.rosters.clear();
+		self.units.clear();
+		self.by_identity.clear();
+	}
+
 	fn record(&self, identity: i64) -> Option<&UnitRecord> {
 		self.by_identity.get(&identity).map(|&i| &self.units[i])
 	}
@@ -1476,6 +1487,11 @@ impl TacticalEntities {
 	/// The unit records kept for units that died (host/test inspection).
 	pub fn dead_unit_count(&self) -> usize {
 		self.machine.borrow().units.iter().filter(|u| u.dead).count()
+	}
+
+	/// The shakes running now (host/test inspection).
+	pub fn shake_count(&self) -> usize {
+		self.machine.borrow().shakes.len()
 	}
 
 	/// Release every retained ref (rosters, units, their sprites, the classes, methods).

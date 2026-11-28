@@ -151,12 +151,7 @@ impl SavePart for RostersPart {
 
 	fn load(&self, cx: &LoadCx) -> Result<(), String> {
 		let vm = cx.vm;
-		{
-			let mut m = self.0.borrow_mut();
-			m.rosters.clear();
-			m.units.clear();
-			m.by_identity.clear();
-		}
+		self.0.borrow_mut().forget_units();
 		let roster_count = cx.reader.borrow_mut().u32()?;
 		for _ in 0..roster_count {
 			let (roster_id, unit_count) = {
