@@ -180,3 +180,32 @@ fn a_battle_map_is_ready_to_draw() {
 	let body = body(&engine);
 	assert!(!body.visible && body.color >> 24 == 0, "faded out and hidden: {body:?}");
 }
+
+/// `Tactical.clearScene()` puts the battle's saturation back to 1 and leaves its ambient
+/// colour (the original's, `0x4d3240`: it writes 1.0 to the scene's saturation only). So
+/// a battle that sets no saturation of its own (the scenarios that only pick a lighting
+/// preset) isn't drawn with the last battle's.
+#[test]
+fn clearing_the_battle_scene_puts_the_saturation_back() {
+	let dir = Path::new(harness::STEAM_DATA_DIR);
+	if !dir.exists() {
+		bb_engine::harness::skip(format!("{} not present", dir.display()));
+		return;
+	}
+	let engine = harness::open_install(dir).expect("open install");
+	harness::boot_menu(&engine).expect("boot the menu");
+	engine
+		.run_script(
+			"local w = ::Tactical.getWeather(); \
+			 w.setAmbientLightingColor(::createColor(\"#405060\")); \
+			 w.setAmbientLightingSaturation(0.4);",
+			"a storm's light",
+		)
+		.expect("light");
+	let light = engine.tactical_scene().light;
+	assert_eq!((light.color, light.saturation), (0xff40_5060, 0.4));
+	engine.run_script("::Tactical.clearScene();", "clear").expect("clearScene");
+	let light = engine.tactical_scene().light;
+	assert_eq!(light.saturation, 1.0, "the saturation is back to 1");
+	assert_eq!(light.color, 0xff40_5060, "the colour stays");
+}

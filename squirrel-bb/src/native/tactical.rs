@@ -98,8 +98,10 @@ fn battle_span(vm: &SQVM) -> Result<Option<MapSpan>, String> {
 /// The battle's effects over the rest of `Tactical`: `Tactical.update()` also moves the
 /// clouds (by the frame's real time while the game runs, as the world's weather moves
 /// with `World.update`) and the particle effects; `Tactical.clearScene()` also clears
-/// them; `spawnParticleEffect` spawns into them. Call after whatever else the
-/// `Tactical` table holds is installed.
+/// them, and puts the ambient saturation back to 1 (the original's, `0x4d3240`, writes
+/// 1.0 to the scene's saturation; the ambient colour stays as it was);
+/// `spawnParticleEffect` spawns into them. Call after whatever else the `Tactical` table
+/// holds is installed.
 pub(crate) fn install_effects(vm: &mut SQVM, parts: &TacticalParts) {
 	let inner = SqTable::root(vm)
 		.get::<SqTable>("Tactical")
@@ -110,10 +112,12 @@ pub(crate) fn install_effects(vm: &mut SQVM, parts: &TacticalParts) {
 	let (clouds, particles) = (parts.clouds.clone(), parts.particles.clone());
 	let clear = {
 		let (clouds, particles, effects) = (clouds.clone(), particles.clone(), parts.effects.clone());
+		let light = parts.light.clone();
 		vm.make_closure(move |vm: &SQVM| -> Result<(), String> {
 			if let Some(inner) = &inner_clear {
 				inner.call(vm, ())?;
 			}
+			light.set((light.get().0, 1.0));
 			clouds.borrow_mut().clear();
 			particles.borrow_mut().clear();
 			effects.borrow_mut().clear();
