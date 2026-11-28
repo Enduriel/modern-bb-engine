@@ -436,3 +436,43 @@ fn a_function_literal_can_be_a_closure_set_after_loading() {
 	assert!(closure.set_function_literal(&vm, &[5], 0, &hook).unwrap_err().contains("no such nested function"));
 	assert!(closure.set_function_literal(&vm, &[0], 99, &hook).unwrap_err().contains("no such literal"));
 }
+
+/// `source`'s nested function `name`, its `Call` made a `TailCall`: what a transpiler
+/// could write, and the compiler never does inside a `try` (it pops the trap first).
+fn tail_call_under_a_trap(source: &str, name: &str) -> (FunctionProto, usize) {
+	let mut main = main_of(source);
+	let at = main.functions.iter().position(|f| f.name_text().as_deref() == Some(name)).expect("the function");
+	let mut code = Code::decode(&main.functions[at]).unwrap();
+	let call = first(&code, Op::Call);
+	code.get_mut(call).unwrap().op = Op::TailCall;
+	main.functions[at] = code.encode().unwrap();
+	(main, at)
+}
+
+const TAIL_CALL_IN_TRY: &str = r#"
+	function callee() { local a = "x", b = "the callee's literal"; throw "boom"; }
+	function caller() { try { return callee(); } catch (e) { return "the handler's literal"; } }
+	return caller();
+"#;
+
+/// A tail call reuses its frame, exception traps and all: the callee's error would run
+/// the caller's handler against the callee's literals, functions and outer values.
+#[test]
+fn the_verifier_rejects_a_tail_call_with_a_trap_pushed() {
+	let (main, at) = tail_call_under_a_trap(TAIL_CALL_IN_TRY, "caller");
+	let err = verify(&main.functions[at]).expect_err("a tail call inside a try");
+	assert!(err.message.contains("tail call") && err.message.contains("trap"), "{err}");
+	// A tail call with none pushed is what the compiler makes.
+	let plain = main_of("function f() { return 1; } function g() { return f(); } return g();");
+	assert!(plain.functions[1].instructions.iter().any(|r| r.op == Op::TailCall as u8));
+	verify(&plain.functions[1]).expect("a tail call outside a try");
+}
+
+/// The VM itself gives such code a plain call, so the handler runs in its own function.
+#[test]
+fn the_vm_runs_a_tail_call_with_a_trap_pushed_as_a_call() {
+	let (main, _) = tail_call_under_a_trap(TAIL_CALL_IN_TRY, "caller");
+	let vm = SQVM::new(1024);
+	let result = vm.load_closure(&encode(&main)).unwrap().call_ret::<String, _>(&vm, ()).unwrap();
+	assert_eq!(result.as_deref(), Some("the handler's literal"));
+}

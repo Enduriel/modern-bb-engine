@@ -17,8 +17,8 @@
 //! - jumps to an instruction of the function, and no path that runs past the last
 //!   instruction;
 //! - exception traps balanced: every path reaches each instruction with the same
-//!   number of traps pushed, never pops more than it pushed, and returns with none
-//!   (the compiler pops them before a `return`);
+//!   number of traps pushed, never pops more than it pushed, and returns or makes a
+//!   tail call with none (the compiler pops them before a `return`);
 //! - `Yield` only in a generator (the compiler makes every function that yields one);
 //! - the stack holding the parameters; the nested functions' outer values and default
 //!   parameters (read from this frame when a closure is made) inside it; debug
@@ -216,6 +216,11 @@ fn check_flow(code: &Code) -> Result<(), VerifyError> {
 		let instr = code.get(i).expect("in range");
 		if instr.op == Op::Return && d != 0 {
 			return fail(Some(i), format!("returns with {d} exception trap(s) still pushed (PopTrap them first)"));
+		}
+		// A tail call hands the frame to the callee, traps and all: the callee's error
+		// would run this function's handler against the callee's tables.
+		if instr.op == Op::TailCall && d != 0 {
+			return fail(Some(i), format!("a tail call with {d} exception trap(s) still pushed (PopTrap them first, or make it a Call)"));
 		}
 		for (next, change) in successors(code, i, instr) {
 			if next >= len {
