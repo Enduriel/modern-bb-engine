@@ -31,6 +31,11 @@ impl SharedFile {
 			ahead_at: 0,
 		})
 	}
+
+	/// The file's length when it was opened.
+	pub(crate) fn len(&self) -> u64 {
+		self.len
+	}
 }
 
 impl Clone for SharedFile {

@@ -1,0 +1,63 @@
+//! Archives no zip tool writes: what a damaged or hostile one may hold.
+
+use super::DatArchive;
+use super::index::Entry;
+use super::raw_zip::{self, RawEntry};
+
+#[test]
+fn a_size_no_file_could_hold_is_not_reserved() {
+	// 4 GB less two, the largest a 32-bit field declares; then zip64 sizes: more than the
+	// allocator gives, and more than a `Vec` may ask for.
+	for (i, declared) in [0xffff_fffe, 0x7fff_ffff_ffff_0000, u64::MAX].into_iter().enumerate() {
+		let path = raw_zip::write(&format!("huge-{i}"), b"", &[
+			RawEntry::stored("scripts/!mods_preload/a.nut", b"hello").declaring(declared),
+			RawEntry::deflated("brushes/a.brush", &[7; 4096]).declaring(declared),
+		]);
+		let mut archive = DatArchive::open(&path).unwrap();
+		assert_eq!(archive.entry_meta("brushes/a.brush").unwrap().1, declared);
+		assert_eq!(archive.read("scripts/!mods_preload/a.nut").as_deref(), Some(&b"hello"[..]), "{declared:#x}");
+		assert_eq!(archive.read("brushes/a.brush").as_deref(), Some(&[7; 4096][..]), "{declared:#x}");
+		raw_zip::remove(&path);
+	}
+}
+
+#[test]
+fn an_entry_inflates_no_further_than_its_declared_size() {
+	let zeros = vec![0u8; 1 << 20];
+	let path = raw_zip::write("bomb", b"", &[
+		RawEntry::deflated("gfx/honest.png", &zeros),
+		RawEntry::deflated("gfx/bomb.png", &zeros).declaring(16),
+		RawEntry::deflated("gfx/stream.png", &zeros).declaring(16).sized_after(),
+	]);
+	let mut archive = DatArchive::open(&path).unwrap();
+	assert_eq!(archive.read("gfx/honest.png").map(|b| b.len()), Some(zeros.len()));
+	assert_eq!(archive.read("gfx/bomb.png").map(|b| b.len()), None);
+	assert_eq!(archive.read("gfx/stream.png").map(|b| b.len()), None);
+	raw_zip::remove(&path);
+}
+
+#[test]
+fn an_entry_holding_more_than_any_game_file_doesnt_read() {
+	// What the cap is: well over the largest real entry, well under memory.
+	assert!(super::ENTRY_MAX >= 10 * 20_000_000 && super::ENTRY_MAX <= 1 << 30);
+	// An honest declaration: 1 MiB of zeros, deflated to about a kilobyte, and said to be
+	// 1 MiB. Read under a smaller cap (the real one would take 256 MiB to cross), stored,
+	// deflated and written as a stream alike.
+	let zeros = vec![0u8; 1 << 20];
+	let path = raw_zip::write("over-cap", b"", &[
+		RawEntry::deflated("gfx/zeros.png", &zeros),
+		RawEntry::deflated("gfx/stream.png", &zeros).sized_after(),
+		RawEntry::stored("music/zeros.ogg", &zeros),
+	]);
+	let mut archive = DatArchive::open(&path).unwrap();
+	for name in ["gfx/zeros.png", "gfx/stream.png", "music/zeros.ogg"] {
+		assert_eq!(archive.read_at_most(name, 64 << 10), None, "{name}: over the cap");
+		assert_eq!(archive.read_at_most(name, 1 << 20).map(|b| b.len()), Some(zeros.len()), "{name}: at the cap");
+	}
+	// The space reserved for one declaring 10 GB is the cap's at most, and a stored one
+	// still reads in place, whatever its size.
+	let entry = archive.entry("gfx/zeros.png").unwrap();
+	assert!(archive.reserve_for(&Entry { size: 10 << 30, ..entry }, 64 << 10) <= 64 << 10);
+	assert!(archive.stream("music/zeros.ogg").is_some());
+	raw_zip::remove(&path);
+}

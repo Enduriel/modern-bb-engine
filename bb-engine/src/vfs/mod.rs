@@ -15,7 +15,11 @@ mod dos_time;
 mod entry_window;
 mod index;
 mod opened;
+#[cfg(test)]
+pub(crate) mod raw_zip;
 mod shared_file;
+#[cfg(test)]
+mod tests;
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -30,6 +34,23 @@ use shared_file::SharedFile;
 /// A local file header's signature, and its fixed size.
 const LOCAL: u32 = 0x0403_4b50;
 const LOCAL_SIZE: u64 = 30;
+
+/// The compression method of a deflated entry.
+const DEFLATED: u16 = 8;
+/// The most deflate expands its input by: a match copies up to 258 bytes and takes at
+/// least 2 bits (one for its length's code, one for its distance's), so no byte of a
+/// stream makes more than 4 × 258 bytes.
+const DEFLATE_MAX_RATIO: u64 = 1032;
+
+/// The most an entry read whole may hold: one that holds more doesn't read. A
+/// directory may honestly declare an entry of any size, and a few MB deflated make GBs
+/// (10 MB of a zip inflate to 10 GB of zeros), which reading whole would take from
+/// memory until the process is killed. The largest entry in the game's own archives is
+/// under 20 MB (`music/worldmap_07.ogg`, 19.7 MB; `gfx/entity_0.png` is 19.2 MB) and the
+/// largest in a large mod corpus under 5 MB (2026-11-27), so 256 MiB is over ten times
+/// any real one. An entry read in place ([`DatArchive::stream`], the long sounds) has no
+/// such cap: it takes no memory.
+const ENTRY_MAX: u64 = 256 << 20;
 
 /// A single opened `.dat` (ZIP) archive.
 pub struct DatArchive {
@@ -76,22 +97,47 @@ impl DatArchive {
 	}
 
 	/// The full bytes of the entry at `name`, or `None` if there is no such entry (or it
-	/// doesn't read: its CRC is checked).
+	/// doesn't read: its CRC is checked, it holds no more than the directory declares, and
+	/// no more than [`ENTRY_MAX`]).
 	pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+		self.read_at_most(name, ENTRY_MAX)
+	}
+
+	/// [`read`](Self::read), with an entry holding more than `most` bytes not reading.
+	fn read_at_most(&mut self, name: &str, most: u64) -> Option<Vec<u8>> {
 		let entry = self.entry(name)?;
-		let mut bytes = Vec::with_capacity(entry.size as usize);
+		let most = entry.size.min(most);
+		let mut bytes = Vec::new();
+		bytes.try_reserve_exact(self.reserve_for(&entry, most)).ok()?;
+		// Read one byte past the size: reading to the data's end is what has the `zip`
+		// crate check the CRC, and data that goes on past the declared size isn't the
+		// entry the directory lists (a deflate stream can make 1 GB out of 1 MB).
+		let limit = most.saturating_add(1);
 		if entry.sized_after() {
 			if self.whole.is_none() {
 				self.whole = Some(ZipArchive::new(self.file.clone()).ok()?);
 			}
-			self.whole.as_mut()?.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
-			return Some(bytes);
+			self.whole.as_mut()?.by_name(name).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
+		} else {
+			// The `zip` crate reads the entry from its local header: its compression, its CRC.
+			let mut file = self.file.clone();
+			file.seek(SeekFrom::Start(entry.header)).ok()?;
+			zip::read::read_zipfile_from_stream(&mut file).ok()??.take(limit).read_to_end(&mut bytes).ok()?;
 		}
-		// The `zip` crate reads the entry from its local header: its compression, its CRC.
-		let mut file = self.file.clone();
-		file.seek(SeekFrom::Start(entry.header)).ok()?;
-		zip::read::read_zipfile_from_stream(&mut file).ok()??.read_to_end(&mut bytes).ok()?;
-		Some(bytes)
+		(bytes.len() as u64 <= most).then_some(bytes)
+	}
+
+	/// How many bytes to reserve before reading `entry`, which may hold at most `most`
+	/// (no more than its declared size): that, which a sound entry holds exactly, but
+	/// never more than its data could make. A directory can declare any size (up to
+	/// 2^64 - 1 with zip64) whatever the file holds; the data is at most the compressed
+	/// size, itself at most the file, and inflates to at most [`DEFLATE_MAX_RATIO`] times
+	/// that.
+	fn reserve_for(&self, entry: &Entry, most: u64) -> usize {
+		let data = entry.compressed.min(self.file.len());
+		let made = if entry.method == DEFLATED { data.saturating_mul(DEFLATE_MAX_RATIO) } else { data };
+		// More than the address space is more than can be reserved: the read fails there.
+		usize::try_from(most.min(made)).unwrap_or(usize::MAX)
 	}
 
 	/// Where the entry's data starts: after its local header and that header's name and
