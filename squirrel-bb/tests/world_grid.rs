@@ -367,3 +367,46 @@ fn find_path_matches_the_original_routes() {
 	.expect("routes match the original");
 	grid.clear();
 }
+
+/// `ActionPointCosts` is read entry by entry: an entry that isn't a number is its own
+/// terrain type's alone. It once moved every later entry one type down, so a route over
+/// mixed terrain went another way.
+#[test]
+fn a_cost_entry_that_is_not_a_number_leaves_the_others_in_place() {
+	let mut vm = squirrel::SQVM::new(1024);
+	squirrel_bb::install_natives(&mut vm);
+	let grid = squirrel_bb::WorldGrid::new();
+	grid.install(&mut vm);
+	vm.run_script(
+		r#"
+		World.resizeScene(60, 60);
+		for (local x = 0; x < 60; x++)
+			for (local y = 0; y < 60; y++)
+			{
+				local t = World.getTileSquare(x, y);
+				t.RoadDirections = 0;
+				t.Type = [2, 2, 2, 4, 5, 10, 12, 13, 9][(x * 7 + y * 13 + (x * y) % 5) % 9];
+			}
+		local function path( _first )
+		{
+			// No tile is of type 0: its entry doesn't matter to the route.
+			local costs = [_first];
+			foreach (s in [1.0, 0.5, 0.65, 0.65, 0.65, 0.65, 0.65, 0.25, 0.5, 1.0, 0.75, 0.9, 0.9, 1.0, 0.5, 0.75, 0.9]) costs.push(10 * (1.0 / s));
+			local nav = World.getNavigator();
+			local s = nav.createSettings();
+			s.ActionPointCosts = costs;
+			local p = nav.findPath(World.getTileSquare(5, 8), World.getTileSquare(44, 51), s, 0);
+			local out = "";
+			while (!p.isEmpty()) { local c = p.getCurrent(); out += c.X + "," + c.Y + " "; p.pop(); }
+			return out;
+		}
+		local route = path(0);
+		assert(route.len() > 100);
+		assert(path(null) == route);
+		assert(path("zero") == route);
+		"#,
+		"nav_cost_entries",
+	)
+	.expect("the same route whatever entry 0 is");
+	grid.clear();
+}

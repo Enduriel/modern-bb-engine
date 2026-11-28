@@ -87,3 +87,39 @@ fn a_teleport_at_a_negative_speed_never_lands() {
 	assert_eq!(player::eval_i64(&engine, "::Tactical.getNavigator().IsTravelling ? 1 : 0").unwrap(), Some(1), "still travelling after 10 s");
 	assert_eq!(player::eval_i64(&engine, "::__landed").unwrap(), Some(0), "onDone never ran");
 }
+
+/// A step's cost with every terrain type's cost set, then with one entry before the
+/// tile's type not a number: "type cost cost fatigue fatigue".
+const COSTS: &str = r#"(function() {
+	local nav = ::Tactical.getNavigator();
+	local e = ::Tactical.TurnSequenceBar.getActiveEntity(), my = e.getTile(), to = null;
+	for (local d = 0; d < 6 && to == null; d++)
+		if (my.hasNextTile(d) && my.getNextTile(d).IsEmpty && my.getNextTile(d).Level == my.Level && my.getNextTile(d).Type > 0) to = my.getNextTile(d);
+	local step = function( _hole )
+	{
+		local ap = [], fatigue = [];
+		for (local i = 0; i < 16; i++) { ap.push(10 + i); fatigue.push(30 + i); }
+		if (_hole != null) { ap[0] = _hole; fatigue[0] = _hole; }
+		local s = nav.createSettings();
+		s.ActionPointCosts = ap;
+		s.FatigueCosts = fatigue;
+		if (!nav.findPath(my, to, s, 0)) throw "no path to a neighbour";
+		local k = nav.getCostForPath(e, s, 99, 99);
+		nav.clearPath();
+		return k.ActionPointsRequired + " " + k.FatigueRequired;
+	};
+	return to.Type + " " + step(null) + " " + step("two") + " " + step(false);
+})()"#;
+
+/// `ActionPointCosts` and `FatigueCosts` are read entry by entry: an entry that isn't a
+/// number is that terrain type's alone. It once moved every later entry one type down.
+#[test]
+fn a_cost_entry_that_is_not_a_number_leaves_the_others_in_place() {
+	let Some(engine) = battle(squirrel_bb::BattleMotion::Stepped) else { return };
+	let got = player::eval_string(&engine, COSTS).unwrap().expect("the costs");
+	let n: Vec<i64> = got.split(' ').map(|x| x.parse().unwrap()).collect();
+	let ty = n[0];
+	assert_eq!((n[1], n[2]), (10 + ty, 30 + ty), "a step onto terrain type {ty}, every entry a number");
+	assert_eq!((n[3], n[4]), (10 + ty, 30 + ty), "the same with a string as entry 0");
+	assert_eq!((n[5], n[6]), (10 + ty, 30 + ty), "the same with a bool as entry 0");
+}

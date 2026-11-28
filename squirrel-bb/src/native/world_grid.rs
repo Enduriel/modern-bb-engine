@@ -1303,12 +1303,15 @@ fn build_world_navigation_path_class(vm: &mut SQVM) -> SqClass<PathData> {
 
 /// Read a script-side settings table the way the original's settings object stores it:
 /// `ActionPointCosts` entries truncated to ints (numbers, not strict floats: the cost
-/// tables mix an integer `0` with floats), at most 32, unset entries keeping the default.
+/// tables mix an integer `0` with floats), at most 32, unset entries keeping the default,
+/// as does an entry that isn't a number (the ones after it stay with their own types).
 fn nav_settings(t: &SqTable) -> NavSettings {
 	let mut s = NavSettings::default();
 	if let Some(costs) = t.get::<SqArray>("ActionPointCosts") {
-		for (i, c) in costs.to_vec::<Number>().into_iter().take(32).enumerate() {
-			s.costs[i] = world_nav::cvtt_i32(c.0);
+		for i in 0..costs.len().min(32) {
+			if let Some(c) = costs.get::<Number>(i) {
+				s.costs[i] = world_nav::cvtt_i32(c.0);
+			}
 		}
 	}
 	if let Some(m) = t.get::<Number>("RoadMult") {

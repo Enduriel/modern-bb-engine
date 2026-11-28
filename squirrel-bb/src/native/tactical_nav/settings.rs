@@ -101,14 +101,17 @@ impl SettingsHandle {
 	}
 }
 
-/// Read a cost array into `dst` (as many entries as given, up to 16; numbers truncate).
+/// Read a cost array into `dst`, entry by entry (as many as given, up to 16; numbers
+/// truncate). An entry that isn't a number leaves its terrain type's cost as it was.
 fn read_costs(vm: &SQVM, value: &SqStrongRef, dst: &mut [i32; 16]) -> Result<(), String> {
 	if is_null(vm, value) {
 		return Ok(());
 	}
 	let array = value.get_value::<SqArray>(vm).ok_or("expected an array of costs")?;
-	for (slot, n) in dst.iter_mut().zip(array.to_vec::<Number>()) {
-		*slot = n.0 as i32;
+	for (i, slot) in dst.iter_mut().enumerate().take(array.len()) {
+		if let Some(n) = array.get::<Number>(i) {
+			*slot = n.0 as i32;
+		}
 	}
 	Ok(())
 }
