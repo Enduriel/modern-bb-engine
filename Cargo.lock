@@ -311,6 +311,7 @@ version = "0.3.0"
 dependencies = [
  "bb-assets",
  "bb-sha256",
+ "bb-test-core",
  "criterion",
  "jiff",
  "squirrel",
@@ -355,6 +356,10 @@ dependencies = [
  "libc",
  "steamlocate",
 ]
+
+[[package]]
+name = "bb-test-core"
+version = "0.1.0"
 
 [[package]]
 name = "bb-ui"

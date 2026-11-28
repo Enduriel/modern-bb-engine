@@ -154,15 +154,29 @@ impl Store {
 /// the mods' zips over them ([`mod_archives`]), as the original mounts them.
 pub fn archives(data_dir: &Path, mods: Option<&Path>) -> std::io::Result<Vec<std::path::PathBuf>> {
 	let mut archives = harness::data_archives(data_dir)?;
-	archives.extend(mod_archives(mods)?);
+	archives.extend(mod_archives(data_dir, mods)?);
 	Ok(archives)
 }
 
 /// The mods' zips in the folder `mods` (none without one), in the order the original
-/// mounts them; where each is now, in a data folder a probe run holds mods aside from.
-pub fn mod_archives(mods: Option<&Path>) -> std::io::Result<Vec<std::path::PathBuf>> {
+/// mounts them. In the install's `data/` (`data_dir`), the installed mods: where each is
+/// now, while a probe run holds them aside, and never a run's copies or harness. In a
+/// folder of its own (`--mods-dir`), every zip in it as it is, a test runner's harness
+/// mod included.
+pub fn mod_archives(data_dir: &Path, mods: Option<&Path>) -> std::io::Result<Vec<std::path::PathBuf>> {
 	let Some(dir) = mods else { return Ok(Vec::new()) };
+	if !same_folder(dir, data_dir) {
+		return harness::folder_mods(dir);
+	}
 	Ok(harness::mod_archives(dir)?.iter().map(|p| harness::locate_mod(p)).collect())
+}
+
+/// Whether `a` and `b` name one folder (compared resolved, as given if one can't be).
+fn same_folder(a: &Path, b: &Path) -> bool {
+	match (a.canonicalize(), b.canonicalize()) {
+		(Ok(a), Ok(b)) => a == b,
+		_ => a == b,
+	}
 }
 
 impl Game {
@@ -931,4 +945,34 @@ fn tactical_visible(engine: &GameEngine) -> bool {
 		.and_then(|t| t.get::<SqStrongRef>("isVisible"))
 		.and_then(|f| f.call_ret::<bool, _>(vm, ()).ok().flatten())
 		.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod mod_archive_tests {
+	use super::*;
+
+	fn names(paths: &[std::path::PathBuf]) -> Vec<String> {
+		paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+	}
+
+	/// A test runner's harness mod in a `--mods-dir` folder is mounted (bb-test writes
+	/// `mod_zz_bb_test.zip` there); in the install's `data/`, a probe run's harness isn't.
+	#[test]
+	fn a_mods_dir_mounts_every_zip_and_data_leaves_harnesses_out() {
+		let root = std::env::temp_dir().join(format!("bb-app-mod-archives-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let (data, mods) = (root.join("game").join("data"), root.join("mods"));
+		for dir in [&data, &mods] {
+			std::fs::create_dir_all(dir).unwrap();
+			for name in ["mod_zz_bb_test.zip", "mod_msu.zip", "mod_zz_bb_probe.zip", "notes.txt"] {
+				std::fs::write(dir.join(name), name).unwrap();
+			}
+		}
+		let listed = mod_archives(&data, Some(&mods)).unwrap();
+		assert_eq!(names(&listed), ["mod_msu.zip", "mod_zz_bb_probe.zip", "mod_zz_bb_test.zip"]);
+		let installed = mod_archives(&data, Some(&data)).unwrap();
+		assert_eq!(names(&installed), ["mod_msu.zip"]);
+		assert!(mod_archives(&data, None).unwrap().is_empty());
+		std::fs::remove_dir_all(&root).unwrap();
+	}
 }

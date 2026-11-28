@@ -10,9 +10,9 @@ also cross-build on Linux through cargo-xwin, as `windows_cross.py` does.
 
 1. Checks the inputs: the Rust toolchain `rust-toolchain.toml` names (installed with the
    target's standard library through rustup), `Cargo.lock` current (`--locked`) and
-   naming the pinned cef-dll-sys, the squirrel-sys submodule checked out (its commit is
-   recorded), and the build tools (cmake, ninja: the pinned release is fetched into the
-   cache when none is on the path).
+   naming the pinned cef-dll-sys, the squirrel-sys and bb-test submodules checked out
+   (their commits are recorded), and the build tools (cmake, ninja: the pinned release
+   is fetched into the cache when none is on the path).
 2. Fetches CEF's distribution for the target (`CEF`: one version, each platform's archive
    checked by SHA-256 and SHA-1) into `<cache>/cef`, where cef-dll-sys's build finds it
    (`CEF_PATH`) instead of downloading its own.
@@ -53,6 +53,7 @@ from pathlib import Path
 WORKSPACE = Path(__file__).resolve().parent.parent
 REPO = WORKSPACE
 SQUIRREL_SYS = REPO / "squirrel-sys"
+BB_TEST = REPO / "bb-test"
 
 TARGETS = {
 	# target: (os, arch, CEF's platform name)
@@ -215,6 +216,15 @@ def squirrel_sys():
 		dirty = output(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"])
 		described.append(rev + (" (modified)" if dirty else ""))
 	return described
+
+
+def bb_test():
+	"""The bb-test submodule's commit (bb-engine uses its bb-test-core)."""
+	if not (BB_TEST / "bb-test-core" / "Cargo.toml").is_file():
+		fail(f"no bb-test at {BB_TEST}: check out the submodules (git submodule update --init --recursive)")
+	rev = output(["git", "-C", BB_TEST, "rev-parse", "HEAD"]) or "unknown"
+	dirty = output(["git", "-C", BB_TEST, "status", "--porcelain", "--untracked-files=no"])
+	return rev + (" (modified)" if dirty else "")
 
 
 def ninja(cache, host_os, host_arch, env):
@@ -385,6 +395,7 @@ def main():
 	rustc = check_rust(target, env)
 	check_lock(env)
 	squirrel = squirrel_sys()
+	tests = bb_test()
 	code = output(["git", "-C", REPO, "rev-parse", "HEAD"]) or "unknown"
 	if output(["git", "-C", REPO, "status", "--porcelain", "--untracked-files=no"]):
 		code += " (modified)"
@@ -392,7 +403,7 @@ def main():
 	if not cmake:
 		fail("cmake isn't on the path")
 	ninja_version = ninja(cache, host_os, host_arch, env)
-	print(f"rustc: {rustc}\nsquirrel-sys: {squirrel[0]}, squirrel {squirrel[1]}\n"
+	print(f"rustc: {rustc}\nsquirrel-sys: {squirrel[0]}, squirrel {squirrel[1]}\nbb-test: {tests}\n"
 		f"cmake: {cmake.splitlines()[0]}\nninja: {ninja_version}", flush=True)
 
 	step(f"CEF {CEF_VERSION}")
@@ -448,6 +459,7 @@ def main():
 		f"bb: {package_version()}, code {code}",
 		f"squirrel-sys: {squirrel[0]}",
 		f"squirrel: {squirrel[1]}",
+		f"bb-test: {tests}",
 		f"rustc: {rustc}",
 		f"CEF: {archive.name} (sha256 {CEF[TARGETS[target][2]][0]})",
 		f"Steam library: {steam}",

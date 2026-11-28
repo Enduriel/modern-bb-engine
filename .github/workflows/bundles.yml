@@ -19,7 +19,8 @@ permissions:
 env:
   # squirrel-sys (Enduriel/squirrel-sys) is a submodule at squirrel-sys/, and the VM
   # (Enduriel/squirrel) a submodule of it; both are checked out with this repository at
-  # the commits it records.
+  # the commits it records, as is bb-test (Enduriel/bb-test, at bb-test/: bb-engine uses
+  # its bb-test-core).
   CARGO_TERM_COLOR: never
 
 jobs:

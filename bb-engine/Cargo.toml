@@ -22,6 +22,9 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-sy
 # (`install::steam`). Pinned: what it reads is Steam's
 # own files, whose handling we check against this version.
 steamlocate = "=2.1.1"
+# The game queue and the mods a run on the original sets aside, shared with the mod
+# test runner (bb-test, a submodule: its own repository).
+bb-test-core = { path = "../bb-test/bb-test-core" }
 # SHA-256 (std only), for the reference mod corpus's pins (`mod_corpus`).
 bb-sha256 = { path = "../bb-sha256" }
 

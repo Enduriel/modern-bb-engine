@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["squirrel", "squirrel-bb", "bb-engine", "bb-assets", "bb-ui", "bb-render", "bb-audio", "bb-app", "bb-steam", "bb-package", "bb-sha256"]
-# squirrel-sys is its own repository, a submodule in this folder: a path dependency of
-# squirrel, not a member. vendor/ holds patched third-party crates.
-exclude = ["squirrel-sys", "vendor/download-cef"]
+# squirrel-sys and bb-test are their own repositories, submodules in this folder: path
+# dependencies (of squirrel; bb-engine's is bb-test's bb-test-core), not members.
+# vendor/ holds patched third-party crates.
+exclude = ["squirrel-sys", "bb-test", "vendor/download-cef"]
 
 # cef-dll-sys's build fetches CEF with download-cef, whose ureq trusts a bundled CA list
 # (webpki-roots). This copy trusts the system's own roots instead: vendor/download-cef/README.md.

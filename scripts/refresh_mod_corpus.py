@@ -40,10 +40,11 @@ VAR = "BB_MOD_CORPUS"
 MODS, STORAGES = "mods", "storages"
 APP_ID = "365360"
 # What a probe run leaves in the game's folders while it holds the installed mods and
-# storages aside (bb_engine::probe_aside, and the runner's own names).
+# storages aside (bb-test-core's mods_aside, and the runner's own names).
 PROBE_RUN_SIGNS_GAME = ["_bb_probe_held_mods", "_bb_probe_with_mods.json"]
 PROBE_RUN_SIGNS_DOCUMENTS = ["_bb_probe_held_settings", "_bb_probe_held_settings.json", "savegames.bb_probe_backup"]
-HARNESS_MOD = "mod_zz_bb_probe"
+# The test harness mods: bb-test's, and the earlier runner's name for it.
+HARNESS_MODS = ("mod_zz_bb_test", "mod_zz_bb_probe")
 README = """The reference mod corpus of the modern Battle Brothers engine's mod corpus tests.
 
 mods/      the mod archives they mount (instead of the installed mods)
@@ -191,7 +192,7 @@ def inside_git_checkout(path):
 def check_no_probe_run(data, documents):
 	game = data.parent
 	signs = [game / s for s in PROBE_RUN_SIGNS_GAME] + [documents / s for s in PROBE_RUN_SIGNS_DOCUMENTS]
-	signs += sorted(data.glob(HARNESS_MOD + "*.zip"))
+	signs += sorted(z for m in HARNESS_MODS for z in data.glob(m + "*.zip"))
 	present = [str(s) for s in signs if s.exists()]
 	if present:
 		fail("a probe run holds the installed mods or storages aside (" + ", ".join(present) +
@@ -202,7 +203,7 @@ def installed(data, documents):
 	"""{corpus path: source file}: the installed mods and the storages."""
 	files = {}
 	for zip_ in sorted(data.glob("*.zip")):
-		if zip_.is_file() and not zip_.name.startswith(HARNESS_MOD):
+		if zip_.is_file() and not zip_.name.startswith(HARNESS_MODS):
 			files[f"{MODS}/{zip_.name}"] = zip_
 	saves = documents / "savegames"
 	if not saves.is_dir():

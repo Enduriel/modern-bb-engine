@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::{fmt, io};
 
+use bb_test_core::mods_aside;
 use squirrel_bb::{Engine, GameSettings, NativeConfig, installed_dlc};
 
 use crate::assets::{load_fog_stamp, load_sprites};
 use crate::install;
 use crate::mounts::Mounts;
-use crate::probe_aside;
 use crate::{DatScriptSource, ScriptCache};
 
 /// The game's data directory: `$BB_DATA_DIR`, else that of this machine's Steam install
@@ -160,10 +160,25 @@ pub fn data_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
 ///
 /// While a probe run is up, `data/` is not what was installed: the run holds the
 /// installed mods aside and may copy others in. The list is the installed mods all
-/// the same ([`probe_aside::user_mods`]), so a probe run changes nothing for those
+/// the same ([`mods_aside::user_mods`]), so a probe run changes nothing for those
 /// mounting them.
 pub fn mod_archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
-	let mut zips = probe_aside::user_mods(dir)?;
+	let mut zips = mods_aside::user_mods(dir)?;
+	zips.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+	Ok(zips)
+}
+
+/// The mods' zips in `dir`, a folder of mods that isn't an install's `data/` (`bb
+/// --mods-dir`, the reference corpus): every `.zip`, by name, as it is. No probe run
+/// works in such a folder, so nothing in it is set aside or left out, a test harness's
+/// mod included ([`mod_archives`] leaves those out of `data/`).
+pub fn folder_mods(dir: &Path) -> io::Result<Vec<PathBuf>> {
+	let mut zips: Vec<PathBuf> = std::fs::read_dir(dir)?
+		.map(|e| e.map(|e| e.path()))
+		.collect::<io::Result<Vec<_>>>()?
+		.into_iter()
+		.filter(|p| p.extension().is_some_and(|x| x == "zip") && p.is_file())
+		.collect();
 	zips.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
 	Ok(zips)
 }
@@ -186,7 +201,7 @@ pub fn with_extra_mods(mut mods: Vec<PathBuf>, extra: Vec<PathBuf>) -> Result<Ve
 	Ok(mods)
 }
 
-pub use crate::probe_aside::{HELD_MODS, locate_mod};
+pub use bb_test_core::mods_aside::{HELD_MODS, locate_mod};
 
 /// An engine over the install at `dir` with its mods mounted ([`mod_archives`]), as the
 /// original loads them.

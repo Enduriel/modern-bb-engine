@@ -41,9 +41,9 @@ What it does, failing on the first mismatch:
 1. **Inputs.** The toolchain `rust-toolchain.toml` names, installed through rustup with
    the target's standard library; `Cargo.lock` current (`cargo metadata --locked`, and
    `bb-package` runs `--locked`) and naming the cef-dll-sys the CEF pin is for;
-   squirrel-sys and its `squirrel` submodule present (their commits are recorded);
-   cmake on the path; ninja on the path, or the pinned release (1.13.2, SHA-256 per
-   host) fetched into the cache.
+   squirrel-sys and its `squirrel` submodule, and bb-test, present (their commits are
+   recorded); cmake on the path; ninja on the path, or the pinned release (1.13.2,
+   SHA-256 per host) fetched into the cache.
 2. **CEF.** The target's "minimal" distribution of the pinned version (154.0.34), from
    CEF's CDN into `<cache>/cef/154.0.34/`, checked by SHA-256 (pinned in the script)
    and SHA-1 (CEF's index's); `CEF_PATH` points cef-dll-sys's build there, so it
@@ -68,7 +68,7 @@ What it does, failing on the first mismatch:
    loaded CEF's library by then (on macOS, from the bundle's `Frameworks`).
 7. **Leaves** in `--out` (default `<target dir>/bundles`): `bb-<target>.tar.gz`
    (Windows: `.zip`), `bb-<target>.<ext>.sha256` (`sha256sum -c` checks it),
-   `bb-<target>.inputs.txt` (the code's and squirrel-sys's commits, rustc, the CEF
+   `bb-<target>.inputs.txt` (the code's, squirrel-sys's and bb-test's commits, rustc, the CEF
    archive, the Steam library, the compiler, cmake and ninja) and the unpacked folder.
 
 `--cache` (default `<target dir>/bundle-cache`) keeps the downloads and tools between
@@ -119,7 +119,9 @@ value that isn't such a page is not used (a unit test checks the constant).
   downloads (CEF's archive, Steam's crate, ninja; keyed on the files holding the pins).
   Not the target folder: each run builds from scratch.
 - **squirrel-sys** is a submodule (`squirrel-sys/`, Enduriel/squirrel-sys), with the VM
-  (Enduriel/squirrel) a submodule of it; the checkout takes both at the commits recorded.
+  (Enduriel/squirrel) a submodule of it; **bb-test** is one too (`bb-test/`,
+  Enduriel/bb-test: bb-engine uses its `bb-test-core`). The checkout takes them all at
+  the commits recorded.
 - No tests: the suite needs the game's Steam data, which the runners don't have.
 
 ### Making a release: `scripts/release.py`

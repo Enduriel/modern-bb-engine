@@ -84,8 +84,8 @@ git clone --recurse-submodules https://github.com/Enduriel/modern-bb-engine.git
 cd modern-bb-engine
 ```
 
-Clone with Git: GitHub's *Download ZIP* leaves out the Squirrel VM, which is a
-submodule, and the build can't work without it. If you cloned without
+Clone with Git: GitHub's *Download ZIP* leaves out the Squirrel VM and bb-test, which
+are submodules, and the build can't work without them. If you cloned without
 `--recurse-submodules`, run `git submodule update --init --recursive` in the folder.
 
 ### 4. Build and run
@@ -133,9 +133,9 @@ Look for the first `error:` in the output. These are the usual ones:
 - **`linker 'link.exe' not found`**, or errors that mention `cl.exe` or the Windows
   SDK. The C++ workload of Visual Studio is missing. Tick *Desktop development with C++*
   in the Visual Studio Installer.
-- **Errors about missing files in `squirrel-sys`**, for example `CMakeLists.txt` not
-  found. The submodules weren't downloaded. Run `git submodule update --init
-  --recursive`.
+- **Errors about missing files in `squirrel-sys` or `bb-test`**, for example
+  `CMakeLists.txt` not found. The submodules weren't downloaded. Run `git submodule
+  update --init --recursive`.
 
 After fixing one, just run the same `cargo` command again; it carries on from where it
 stopped.

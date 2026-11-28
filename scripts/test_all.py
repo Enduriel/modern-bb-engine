@@ -27,7 +27,8 @@ four lanes, a run of nextest each:
 
 - cpu: the plain build's tests (but window.rs), `--cpu` at a time, then the ui build's
   unit tests of bb-ui and bb-app;
-- doc: the doctests (`cargo test --doc`; nextest runs none), beside the cpu lane;
+- doc: the doctests (`cargo test --doc`; nextest runs none), then bb-test's tests (its own
+  workspace, a submodule), beside the cpu lane;
 - ui: the browser host's tests (paced in real time, mostly idle), at most 3 at a time
   (nextest's `browser` test group; `--ui` lowers it);
 - window: bb-app's window.rs in a headless gamescope, one test at a time (the `window`
@@ -95,7 +96,7 @@ UI_PACKAGES = {"bb-ui", "bb-app"}
 # Wall seconds measured on 2026-10-23 (3 CPUs' quota), for the order of a first run: the
 # runs (nextest's, the doctests) and the slowest tests, which nextest starts first.
 SEED_TIMES = {
-	"cpu": 300, "window": 240, "ui": 135, "window+ui": 130, "doctests": 30, "units+ui": 5,
+	"cpu": 300, "window": 240, "ui": 135, "window+ui": 130, "doctests": 30, "bb-test": 30, "units+ui": 5,
 }
 NEXTEST_VERSION = "0.9.148"
 NEXTEST_INSTALL = f"cargo install cargo-nextest --version {NEXTEST_VERSION} --locked"
@@ -588,6 +589,12 @@ def main():
 	if args.only is None:
 		doc = ["cargo", "test", "--workspace", *build_args, "--doc"]
 		jobs.append(Job("doctests", "doc", doc, WORKSPACE, dict(os.environ), times.get("doctests", 30)))
+		# bb-test, a workspace of its own (excluded from this one): its tests, with cargo
+		# test's output, in the doc lane after the doctests, built in this target folder with
+		# cargo's default profile (its workspace has no test-release).
+		bb_test = ["cargo", "test", "--manifest-path", str(WORKSPACE / "bb-test" / "Cargo.toml"), f"-j{args.jobs}"]
+		bb_test_env = {**os.environ, "CARGO_TARGET_DIR": str(Path(meta["target_directory"]) / "bb-test")}
+		jobs.append(Job("bb-test", "doc", bb_test, WORKSPACE, bb_test_env, times.get("bb-test", 30)))
 
 	# One nextest run at a time in the cpu lane (each runs `--cpu` tests at once), the
 	# doctests beside it.
@@ -595,7 +602,7 @@ def main():
 	waiting = sorted(jobs, key=lambda j: -j.est)
 	running = []
 	finished = []
-	print(f"built in {built:.0f} s; running {len(picked) + (args.only is None)} binaries in {len(jobs)} runs "
+	print(f"built in {built:.0f} s; running {len(picked) + 2 * (args.only is None)} binaries in {len(jobs)} runs "
 		f"(logs in {logs})", flush=True)
 	run_began = time.monotonic()
 	signal.signal(signal.SIGTERM, leave)

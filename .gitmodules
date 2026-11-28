@@ -2,3 +2,7 @@
 	path = squirrel-sys
 	url = https://github.com/Enduriel/squirrel-sys.git
 	branch = squirrel-master
+[submodule "bb-test"]
+	path = bb-test
+	url = https://github.com/Enduriel/bb-test.git
+	branch = main
