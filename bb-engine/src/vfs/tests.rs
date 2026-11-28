@@ -119,3 +119,20 @@ fn a_stored_entry_declared_longer_than_the_file_doesnt_stream() {
 	}
 	raw_zip::remove(&path);
 }
+
+#[test]
+fn an_archive_that_doesnt_open_is_named_in_the_error() {
+	let good = raw_zip::bytes(b"", &[RawEntry::stored("a.txt", b"a"), RawEntry::stored("b.txt", b"b")]);
+	// Empty (a download that never started), cut in its directory, and not a zip at all.
+	for (name, bytes) in [("mod_empty", &[][..]), ("mod_cut", &good[..good.len() - 40]), ("mod_rar", &b"Rar!\x1a\x07\x01\x00 and so on"[..])] {
+		let path = raw_zip::write_bytes(name, bytes);
+		let error = DatArchive::open(&path).err().expect("no archive").to_string();
+		assert!(error.contains(&path.display().to_string()), "{name}: {error}");
+		raw_zip::remove(&path);
+	}
+	let folder = std::env::temp_dir().join(format!("bb-raw-zip-folder-{}.zip", std::process::id()));
+	std::fs::create_dir_all(&folder).unwrap();
+	let error = DatArchive::open(&folder).err().expect("a folder").to_string();
+	assert!(error.contains(&folder.display().to_string()), "{error}");
+	let _ = std::fs::remove_dir(&folder);
+}

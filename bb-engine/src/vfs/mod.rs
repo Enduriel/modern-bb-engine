@@ -77,10 +77,11 @@ pub struct DatArchive {
 impl DatArchive {
 	/// Open the archive at `path`. Reads only the central directory up front;
 	/// entries are read on demand (so a multi-GB `data_001.dat` is not loaded
-	/// whole).
+	/// whole). An error names the file: what a player is shown when a mod's zip is
+	/// damaged is which one to remove.
 	pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
 		let path = path.as_ref().to_path_buf();
-		let (index, file) = opened::open(&path)?;
+		let (index, file) = opened::open(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
 		Ok(DatArchive { index, file, path, whole: None })
 	}
 
