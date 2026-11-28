@@ -7,7 +7,10 @@
 //! - A machine that can't run the game: what it lacks, and the minimum requirements
 //!   ([`requirements::explain`]).
 //! - Any other error as bb starts: what it was, the game's folder bb was running (its
-//!   files may be damaged: Steam can check them), and where the log is.
+//!   files may be damaged: Steam can check them), and where the log is. When the error
+//!   names the archive that didn't open ([`named_archive`]), what to do about that
+//!   file instead: a mod's zip is removed or downloaded again (Steam's check doesn't
+//!   cover it), one of the game's own is Steam's to repair.
 //! - Any other error once the game runs (playing, or quitting): what it was, and where
 //!   the log is. Not the game's files: they loaded. (A script error doesn't end the game
 //!   then: it is logged and the game goes on, as the original's, see
@@ -52,7 +55,9 @@ pub fn message(error: &str, when: When, data_dir: Option<&Path>, logs: Option<&P
 		When::Starting => format!("Battle Brothers couldn't start: {error}"),
 		When::Running => format!("Battle Brothers stopped on an error: {error}"),
 	};
-	if let Some(data) = data_dir.filter(|_| when == When::Starting) {
+	if let Some(archive) = named_archive(error, data_dir).filter(|_| when == When::Starting) {
+		text.push_str(&format!("\n\n{}", archive.advice()));
+	} else if let Some(data) = data_dir.filter(|_| when == When::Starting) {
 		text.push_str(&format!(
 			"\n\nIt was running the game's files in {}. If they're damaged, Steam can check them: the \
 			 game's Properties, Installed Files, Verify integrity of game files.",
@@ -63,6 +68,51 @@ pub fn message(error: &str, when: When, data_dir: Option<&Path>, logs: Option<&P
 		text.push_str(&format!("\n\nDetails: log.html in {}", logs.display()));
 	}
 	text
+}
+
+/// An archive an error names as the one that couldn't be opened or read.
+#[derive(Debug, PartialEq, Eq)]
+struct NamedArchive<'a> {
+	path: &'a Path,
+	/// A mod's zip, rather than one of the game's own `.dat` archives.
+	is_mod: bool,
+}
+
+/// The archive `error` names, if it does: the engine's errors for an archive start with
+/// its path (`<path>: <what went wrong>`, see `bb_engine::DatArchive::open`). The path
+/// is taken from where `data_dir` starts in the error, if it is in there, else from the
+/// error's start, up to the first `.zip` or `.dat` that a colon follows.
+fn named_archive<'a>(error: &'a str, data_dir: Option<&Path>) -> Option<NamedArchive<'a>> {
+	let lower = error.to_ascii_lowercase();
+	let (end, is_mod) = [(".zip: ", true), (".dat: ", false)]
+		.into_iter()
+		.filter_map(|(extension, is_mod)| lower.find(extension).map(|at| (at + ".zip".len(), is_mod)))
+		.min()?;
+	let start = data_dir.and_then(Path::to_str).and_then(|dir| error[..end].find(dir)).unwrap_or(0);
+	Some(NamedArchive { path: Path::new(&error[start..end]), is_mod })
+}
+
+impl NamedArchive<'_> {
+	/// What the player can do about it.
+	fn advice(&self) -> String {
+		let name = self.path.file_name().unwrap_or(self.path.as_os_str()).to_string_lossy();
+		let folder = self.path.parent().filter(|p| !p.as_os_str().is_empty());
+		let place = folder.map_or(String::new(), |f| format!(" from {}", f.display()));
+		if self.is_mod {
+			format!(
+				"{name} is a mod's file, and it can't be read: it is damaged, incomplete (a download cut \
+				 short) or not a zip archive. Remove it{place}, or download the mod again, then start the \
+				 game again. Steam's check of the game's files doesn't cover mods."
+			)
+		} else {
+			let place = folder.map_or(String::new(), |f| format!(" (in {})", f.display()));
+			format!(
+				"{name}{place} is one of the game's own files, and it can't be read. Steam can repair it: \
+				 the game's Properties, Installed Files, Verify integrity of game files. A copy of the game \
+				 that isn't Steam's needs installing again."
+			)
+		}
+	}
 }
 
 /// Show a panic in the message box too, once (a panic on another thread while the
@@ -175,12 +225,43 @@ mod tests {
 
 	#[test]
 	fn any_error_says_what_it_was_and_where_to_look() {
-		let text = message("data_003.dat: invalid zip", When::Starting, Some(Path::new("/games/BB/data")), Some(Path::new("/logs")));
-		assert!(text.starts_with("Battle Brothers couldn't start: data_003.dat: invalid zip"), "{text}");
+		let text = message("the scripts didn't boot", When::Starting, Some(Path::new("/games/BB/data")), Some(Path::new("/logs")));
+		assert!(text.starts_with("Battle Brothers couldn't start: the scripts didn't boot"), "{text}");
 		assert!(text.contains("/games/BB/data") && text.contains("Verify integrity"), "{text}");
 		assert!(text.ends_with("log.html in /logs"), "{text}");
 		assert_eq!(message("unknown argument --x", When::Starting, None, None), "Battle Brothers couldn't start: unknown argument --x");
 		assert_eq!(title("data_003.dat: invalid zip", When::Starting), "Battle Brothers can't start");
+	}
+
+	/// A mod's zip that doesn't open is named, with what helps: Steam's check of the
+	/// game's files, the advice for every other start failure, never touches a mod.
+	#[test]
+	fn a_mods_broken_zip_is_named_with_advice_for_a_mod() {
+		let data = Path::new("/games/BB/data");
+		let error = "/games/BB/data/mod_legends.zip: not a zip archive: no end of central directory";
+		let text = message(error, When::Starting, Some(data), Some(Path::new("/logs")));
+		assert!(text.starts_with(&format!("Battle Brothers couldn't start: {error}")), "{text}");
+		assert!(text.contains("mod_legends.zip is a mod's file") && text.contains("Remove it from /games/BB/data,"), "{text}");
+		assert!(text.contains("download the mod again"), "{text}");
+		assert!(!text.contains("Verify integrity"), "{text}");
+		assert!(text.ends_with("log.html in /logs"), "{text}");
+		// Mounted from another folder (`--mods-dir`), under another error's words, in capitals.
+		let elsewhere = named_archive("/mods/Mod_MSU.ZIP: unexpected end of file", Some(data)).expect("named");
+		assert_eq!(elsewhere, NamedArchive { path: Path::new("/mods/Mod_MSU.ZIP"), is_mod: true });
+		let wrapped = named_archive("the page: /games/BB/data/mod_a.zip: cut short", Some(data)).expect("named");
+		assert_eq!(wrapped.path, Path::new("/games/BB/data/mod_a.zip"));
+	}
+
+	#[test]
+	fn a_broken_game_archive_is_named_with_steams_check() {
+		let data = Path::new("/games/BB/data");
+		let text = message("/games/BB/data/data_003.dat: invalid zip", When::Starting, Some(data), None);
+		assert!(text.contains("data_003.dat (in /games/BB/data) is one of the game's own files"), "{text}");
+		assert!(text.contains("Verify integrity") && !text.contains("a mod"), "{text}");
+		// An error that names no archive, and one once the game runs, get no such advice.
+		assert_eq!(named_archive("a script read data_001.dat and failed", Some(data)), None);
+		let running = message("/games/BB/data/mod_a.zip: cut short", When::Running, Some(data), None);
+		assert_eq!(running, "Battle Brothers stopped on an error: /games/BB/data/mod_a.zip: cut short");
 	}
 
 	#[test]
