@@ -12,8 +12,9 @@
 //! (a timer, an animation frame, an event: its changes may still need a frame), whether
 //! it waits for an animation frame, runs a CSS animation or transition, edits text (the
 //! caret blinks) or loads fonts, and when its next timer is due. The game adds what
-//! only it sees: its calls into the page, the input it sent, `coui://` loads finished,
-//! a resize, paints that landed. A frame's keys are the exception: their hand-off
+//! only it sees: its calls into the page, the input it sent, the page's requests on
+//! their way (lately started ones) and those completed ([`page_requests`](super::page_requests)), `coui://`
+//! loads finished, a resize, paints that landed. A frame's keys are the exception: their hand-off
 //! unparks the page until it has seen them, which is their turn; after it, a key the
 //! browser does nothing visible with by default (W held to scroll the map, a modifier)
 //! gives the page no more turns unless its listeners did something (`page_work.js`). The page gets a turn while any of those says so, and
@@ -80,7 +81,10 @@ pub(super) struct PageRest {
 	/// Something the game did gives the page work: a call into it, input, a resize.
 	woken: Cell<bool>,
 	report: Cell<Report>,
-	/// The paints and finished `coui://` loads counted at the last decision.
+	/// Whether a request of the page's, started lately, is on its way: its answer is the
+	/// page's next task.
+	requests: Cell<bool>,
+	/// The paints and finished loads counted at the last decision.
 	paints: Cell<u64>,
 	loads: Cell<u64>,
 	/// When the page last had work.
@@ -110,6 +114,7 @@ impl PageRest {
 			enabled,
 			woken: Cell::new(true),
 			report: Cell::new(Report { busy: true, timer: None, keys: None }),
+			requests: Cell::new(false),
 			paints: Cell::new(0),
 			loads: Cell::new(0),
 			active: Cell::new(None),
@@ -142,6 +147,12 @@ impl PageRest {
 	/// The game gave the page work.
 	pub fn wake(&self) {
 		self.woken.set(true);
+	}
+
+	/// Whether a request of the page's is on its way now, one that started lately
+	/// ([`page_requests`](super::page_requests)).
+	pub fn requests(&self, on_their_way: bool) {
+		self.requests.set(on_their_way);
 	}
 
 	/// The page parked and said what it has to do.
@@ -198,7 +209,7 @@ impl PageRest {
 
 	/// At the end of a game frame's step, with the page parked: whether it gets a turn
 	/// until the next frame parks it (`true`), or rests. `paints` and `loads` are the
-	/// counts so far of the page's paints and of its finished `coui://` loads.
+	/// counts so far of the page's paints and of its finished loads.
 	pub fn decide(&self, now: Instant, paints: u64, loads: u64) -> bool {
 		if let Some(last) = self.decided.replace(Some(now)) {
 			self.interval.set(now.saturating_duration_since(last).min(MAX_INTERVAL));
@@ -208,7 +219,8 @@ impl PageRest {
 		let loaded = self.loads.replace(loads) != loads;
 		let woken = self.woken.replace(false);
 		let timer = report.timer.is_some_and(|due| due <= now + self.interval.get());
-		let cause = woken || loaded || report.busy || timer;
+		let requests = self.requests.get();
+		let cause = woken || loaded || requests || report.busy || timer;
 		let work = !self.enabled || cause || painted;
 		if work {
 			self.active.set(Some(now));
@@ -230,6 +242,7 @@ impl PageRest {
 				(woken, "woken"),
 				(painted, "painted"),
 				(loaded, "loaded"),
+				(requests, "requests"),
 				(report.busy, &format!("busy:{}", self.reason.borrow())),
 				(timer, "timer"),
 				(turn && !work, "settling"),
@@ -238,7 +251,7 @@ impl PageRest {
 		}
 		if self.log > 1 || (self.log > 0 && turn == self.resting.get()) {
 			let busy = format!("busy:{}", self.reason.borrow());
-			let why = [(woken, "woken"), (painted, "painted"), (loaded, "loaded"), (report.busy, busy.as_str()), (timer, "timer")]
+			let why = [(woken, "woken"), (painted, "painted"), (loaded, "loaded"), (requests, "requests"), (report.busy, busy.as_str()), (timer, "timer")]
 				.iter()
 				.filter(|(on, _)| *on)
 				.map(|(_, name)| *name)
@@ -336,6 +349,29 @@ mod tests {
 		assert!(!rest.decide(later, 1, 1));
 		rest.reported(Report { busy: true, timer: None, keys: None });
 		assert!(rest.decide(later + Duration::from_millis(1), 1, 1), "it said it's busy");
+	}
+
+	#[test]
+	fn a_request_on_its_way_gives_turns_until_its_answer_is_in() {
+		let rest = PageRest::new(true);
+		let t0 = Instant::now();
+		let frame = Duration::from_millis(10);
+		rest.decide(t0, 0, 0);
+		rest.reported(quiet(None));
+		let mut t = t0 + SETTLE * 3;
+		assert!(!rest.decide(t, 0, 0));
+		// Sent from a call that changed nothing the page could say: turns for as long as
+		// the answer takes.
+		rest.requests(true);
+		for _ in 0..100 {
+			t += frame;
+			assert!(rest.decide(t, 0, 0), "a request is on its way");
+		}
+		// Completed: a finished load, whose turns let the page take the answer in.
+		rest.requests(false);
+		t += frame;
+		assert!(rest.decide(t, 0, 1), "the answer came");
+		assert!(!rest.decide(t + SETTLE * 3, 0, 1));
 	}
 
 	#[test]

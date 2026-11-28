@@ -83,9 +83,12 @@ pub(super) struct Shared {
 	pub scale: Mutex<f64>,
 	/// How many images `coui://` has served from the game's files.
 	pub images_served: AtomicU64,
-	/// How many `coui://` loads have finished (answered in full, or failed): the page
-	/// has a response to take in at its next turn ([`super::page_rest`]).
+	/// How many loads have finished (a `coui://` one answered in full or failed, any
+	/// request completed) or had their response begin: the page has a response to take
+	/// in at its next turn ([`super::page_rest`]).
 	pub loads_finished: AtomicU64,
+	/// The page's requests on their way (see [`super::page_requests`]).
+	pub requests: super::page_requests::InFlight,
 	/// What the paints cost on our side.
 	pub paint_counters: PaintCounters,
 	/// What the page copies to and pastes from (see [`crate::clipboard`]).
@@ -386,9 +389,24 @@ wrap_life_span_handler! {
 wrap_request_handler! {
 	struct CrashRelay {
 		shared: Arc<Shared>,
+		// Counts the page's requests on their way (`page_requests`).
+		watch: ResourceRequestHandler,
 	}
 
 	impl RequestHandler {
+		fn resource_request_handler(
+			&self,
+			_browser: Option<&mut Browser>,
+			_frame: Option<&mut Frame>,
+			_request: Option<&mut Request>,
+			_is_navigation: ::std::os::raw::c_int,
+			_is_download: ::std::os::raw::c_int,
+			_request_initiator: Option<&CefString>,
+			_disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+		) -> Option<ResourceRequestHandler> {
+			Some(self.watch.clone())
+		}
+
 		fn on_render_process_terminated(
 			&self,
 			_browser: Option<&mut Browser>,
@@ -500,7 +518,7 @@ pub(super) fn page_client(shared: Arc<Shared>) -> Client {
 		ConsoleRelay::new(shared.clone()),
 		LoadRelay::new(shared.clone()),
 		Lifetime::new(shared.clone()),
-		CrashRelay::new(shared),
+		CrashRelay::new(shared.clone(), super::page_requests::watch(shared)),
 		NoContextMenu::new(),
 		super::edit_keys::keyboard_handler(),
 		super::local_network::permission_handler(),

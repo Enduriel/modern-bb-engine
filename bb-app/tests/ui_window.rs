@@ -8,7 +8,8 @@
 //! Quitting from the in-game menu (Escape, then Quit) leads back to the main menu, and
 //! Escape there ends the game, as in the original. The FPS display is off until
 //! asked for, then shows the frame rate. Keys typed into a page text field reach the
-//! states too. An idle page rests between frames, its calls and timers on time.
+//! states too. An idle page rests between frames, its calls and timers on time, and a
+//! request it sends to a server on this machine is answered.
 //!
 //! Skips if there is no Steam install or no GPU.
 //!
@@ -32,6 +33,11 @@ use bb_ui::json::Json;
 use squirrel::SqTable;
 use squirrel_bb::VideoMode;
 use squirrel_bb::enums::{Key as EngineKey, Mouse};
+
+#[path = "../../bb-ui/tests/support/local_server.rs"]
+mod local_server;
+
+use local_server::LocalServer;
 
 /// The campaign's map seed (the UI goldens').
 const SEED: &str = "bbuitest";
@@ -418,7 +424,100 @@ fn an_idle_page_rests(game: &mut Game, gpu: &Gpu, target: &RenderTarget) -> Resu
 	for (context, name, code) in TIMER_CONTEXTS {
 		a_timer_fires_on_time(game, gpu, target, context, name, code)?;
 	}
+	let server = LocalServer::start()?;
+	for (name, method, after) in LOCAL_REQUESTS {
+		a_local_request_is_answered(game, gpu, target, &server, name, method, after)?;
+	}
 	a_held_key_lets_the_page_rest(game, gpu, target)
+}
+
+/// Requests the page sends to a server on this machine while it rests, as a mod's JS
+/// may: a name, the method, and how long the server takes to answer (ms). The last is
+/// open longer than a request on its way keeps the page's turns (a second, as a long
+/// poll is).
+const LOCAL_REQUESTS: [(&str, &str, u64); 4] =
+	[("sent", "POST", 0), ("slow", "POST", 300), ("got", "GET", 300), ("open", "GET", 1500)];
+
+/// How long a request on its way keeps the page's turns (bb-ui's `page_requests`).
+const REQUEST_KEEPS_TURNS_MS: u64 = 1000;
+
+/// Idle in a town, with the page resting, a call into it sends a request to a server
+/// on this machine (not `coui://`, whose loads the game serves itself): the request
+/// reaches the server and the page gets its answer when it comes, as the original's
+/// page does, however long the server takes. One open for long lets the page rest
+/// meanwhile, and still wakes it when it is answered.
+fn a_local_request_is_answered(
+	game: &mut Game,
+	gpu: &Gpu,
+	target: &RenderTarget,
+	server: &LocalServer,
+	name: &str,
+	method: &str,
+	after: u64,
+) -> Result<(), String> {
+	let resting = |game: &Game| game.front().session().host().is_resting();
+	let mut frames = 0;
+	while !resting(game) {
+		frames += 1;
+		if frames > 600 {
+			return Err(format!("before the request {name}, the page never came back to rest"));
+		}
+		frame_in_real_time(game, gpu, target)?;
+	}
+	let request = format!("{method} /{name}?after={after} {}", if method == "POST" { "hello" } else { "" });
+	game.front().session().eval(&format!(
+		"window.__bbAnswers = window.__bbAnswers || {{}}; window.__bbAnswers.{name} = null;
+		(function () {{
+			var sent = performance.now(), xhr = new XMLHttpRequest();
+			xhr.onreadystatechange = function () {{
+				if (xhr.readyState === 4) {{
+					window.__bbAnswers.{name} = xhr.status + ' ' + xhr.responseText + ' ' + (performance.now() - sent);
+				}}
+			}};
+			xhr.open('{method}', 'http://127.0.0.1:{port}/{name}?after={after}', true);
+			xhr.send({body});
+		}})(); 0",
+		port = server.port,
+		body = if method == "POST" { "'hello'" } else { "null" },
+	))?;
+	let start = Instant::now();
+	let rested_before = game.front().session().host().rested_frames();
+	let answer = loop {
+		frame_in_real_time(game, gpu, target)?;
+		// Asked with the page parked, as the scripts' calls reach it (see
+		// `a_timer_fires_on_time`).
+		game.front().session().park();
+		let answer = game.front().session().eval(&format!("window.__bbAnswers.{name}"))?;
+		if let Some(answer) = answer.as_str() {
+			break answer.to_string();
+		}
+		if start.elapsed() > Duration::from_secs(3) {
+			let arrived = server.requests().contains(&request);
+			return Err(format!(
+				"the page never got the answer to the request {name} ({method}, answered after {after} ms; it {} the server)",
+				if arrived { "reached" } else { "never reached" }
+			));
+		}
+	};
+	let rested = game.front().session().host().rested_frames() - rested_before;
+	if !server.requests().contains(&request) {
+		return Err(format!("the server never saw {request:?}, only {:?}", server.requests()));
+	}
+	if after > REQUEST_KEEPS_TURNS_MS + 100 && rested == 0 {
+		return Err(format!("the page never rested while the request {name} was open for {after} ms"));
+	}
+	let took = answer
+		.strip_prefix("200 ok ")
+		.and_then(|ms| ms.parse::<f64>().ok())
+		.ok_or_else(|| format!("the request {name} was answered {answer:?}"))?;
+	// The answer reaches the page's handler in the frame it arrives in, or the next.
+	if !(after as f64..=after as f64 + 2.0 * 16.7 + 50.0).contains(&took) {
+		return Err(format!("the request {name}, answered after {after} ms, reached the page after {took:.1} ms"));
+	}
+	println!(
+		"  idle, the page rests: a {method} to a local server, answered after {after} ms, reached the page after {took:.1} ms ({rested} frames rested meanwhile)"
+	);
+	Ok(())
 }
 
 /// How long the timers [`TIMER_CONTEXTS`] set wait.

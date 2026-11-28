@@ -65,6 +65,7 @@ mod memory_flight;
 mod opening;
 mod page_frames;
 mod page_log;
+mod page_requests;
 mod park;
 mod page_rest;
 mod paint_sink;
@@ -388,6 +389,7 @@ impl UiHost {
 			scale: Mutex::new(1.0),
 			images_served: AtomicU64::new(0),
 			loads_finished: AtomicU64::new(0),
+			requests: Default::default(),
 			paint_counters: Default::default(),
 			clipboard: config.clipboard.clone(),
 			releases: Default::default(),
@@ -655,7 +657,9 @@ impl UiHost {
 	pub fn let_page_run(&self) -> bool {
 		let paints = self.paints();
 		let loads = self.shared.loads_finished.load(Ordering::Relaxed);
-		let turn = !self.parked.get() || self.rest.decide(Instant::now(), paints, loads);
+		let now = Instant::now();
+		self.rest.requests(self.shared.requests.any_young(now));
+		let turn = !self.parked.get() || self.rest.decide(now, paints, loads);
 		if turn {
 			self.unpark();
 		}
