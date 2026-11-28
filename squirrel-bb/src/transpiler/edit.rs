@@ -10,7 +10,7 @@
 //! instruction reads one.
 
 use squirrel::bytecode::operands::{Arg, args};
-use squirrel::bytecode::{Code, Constant, Instr, Op};
+use squirrel::bytecode::{Call, Code, Constant, Instr, Op, disasm};
 use squirrel::{SQVM, SqArray, SqRef, SqStrongRef, SqTable};
 
 /// One function's code being changed.
@@ -18,6 +18,8 @@ pub(crate) struct Edit {
 	pub(crate) code: Code,
 	/// Literals that are objects, by index (the stream holds `null` there).
 	pub(crate) objects: Vec<(usize, SqStrongRef)>,
+	/// Why the transpiler skipped the function (`_code.skip`), once it has.
+	pub(crate) skipped: Option<String>,
 }
 
 /// A value as source text would write it: `0.25`, `"Slash"`, or its type for an
@@ -55,7 +57,38 @@ fn constant_of(vm: &SQVM, value: &SqStrongRef) -> Option<Constant> {
 	value.get_value::<Constant>(vm)
 }
 
+/// How an object literal reads in a disassembly: `<function name>` for a function,
+/// else its type.
+fn object_text(vm: &SQVM, value: &SqStrongRef) -> String {
+	let name = match value.get_value::<SqRef>(vm) {
+		Some(SqRef::Other(squirrel::SqObjectType::Closure | squirrel::SqObjectType::NativeClosure)) => value
+			.call_method_ret::<SqStrongRef, _>(vm, "getinfos", ())
+			.ok()
+			.flatten()
+			.and_then(|infos| infos.as_table(vm).and_then(|t| t.get_owned::<String>("name"))),
+		_ => return format!("<{}>", value_text(vm, value)),
+	};
+	match name {
+		Some(name) => format!("<function {name}>"),
+		None => "<function>".to_string(),
+	}
+}
+
 impl Edit {
+	pub(crate) fn new(code: Code, objects: Vec<(usize, SqStrongRef)>) -> Edit {
+		Edit { code, objects, skipped: None }
+	}
+
+	/// The code as text, object literals by what they are.
+	pub(crate) fn disassemble(&self, vm: &SQVM) -> String {
+		disasm::disassemble_with(&self.code, &|i| self.object_at(i).map(|o| object_text(vm, o)))
+	}
+
+	/// Instruction `i` as text, as in [`disassemble`](Self::disassemble).
+	pub(crate) fn instruction_text(&self, vm: &SQVM, i: usize) -> String {
+		disasm::instruction_text_with(&self.code, i, &|l| self.object_at(l).map(|o| object_text(vm, o)))
+	}
+
 	fn object_at(&self, i: usize) -> Option<&SqStrongRef> {
 		self.objects.iter().find(|(at, _)| *at == i).map(|(_, o)| o)
 	}
@@ -125,26 +158,60 @@ impl Edit {
 			.collect()
 	}
 
-	/// The name of the function a `Call` at `i` calls, when the code that loaded it is
-	/// a member or global lookup by name (`PrepCallK`, `GetK` or `Load` of a string into
-	/// the call's function register, the nearest one before the call).
+	/// The name of the function the call at `i` calls: `i` is the `Call` (or
+	/// `TailCall`), or the `PrepCallK` that looks the function up by name.
 	pub(crate) fn callee_name(&self, i: usize) -> Option<String> {
-		let call = self.code.get(i)?;
-		if !matches!(call.op, Op::Call | Op::TailCall) {
-			return None;
+		let instr = self.code.get(i)?;
+		match instr.op {
+			Op::PrepCallK => self.code.literals.get(instr.arg1 as usize)?.as_text().map(|t| t.into_owned()),
+			Op::Call | Op::TailCall => self.code.call(i)?.name,
+			_ => None,
 		}
-		let reg = call.arg1 as u8;
-		for j in (0..i).rev() {
-			let instr = self.code.get(j)?;
-			if instr.arg0 != reg || !matches!(args(instr)[0], Arg::Reg) {
-				continue;
+	}
+
+	/// The call at `i` (see [`Code::call`]), as `_code.callInfo` gives it.
+	pub(crate) fn call_table(&self, vm: &SQVM, call: &Call) -> SqStrongRef {
+		let mut t = SqTable::new(vm);
+		t.set("call", call.call as i64);
+		match call.load {
+			Some(load) => t.set("load", load as i64),
+			None => t.set("load", SqRef::Null),
+		}
+		match &call.name {
+			Some(name) => t.set("name", name.clone()),
+			None => t.set("name", SqRef::Null),
+		}
+		t.set("function", i64::from(call.function));
+		t.set("this", i64::from(call.this));
+		let mut args = SqArray::new(vm);
+		for &a in &call.args {
+			args.push(i64::from(a));
+		}
+		t.set("args", args);
+		match call.result {
+			Some(r) => t.set("result", i64::from(r)),
+			None => t.set("result", SqRef::Null),
+		}
+		t.to_strong()
+	}
+
+	/// Rename the function the call at `i` calls: the literal its `load` looks the
+	/// name up by. Other instructions reading that literal keep it. A call of a
+	/// function in a local has no name of its own (see [`Call::name`]), so it fails.
+	pub(crate) fn rename_call(&mut self, vm: &SQVM, i: usize, name: &str) -> Result<(), String> {
+		let call = self.code.call(i).ok_or_else(|| format!("instruction {i} isn't a call (a Call, TailCall, PrepCall or PrepCallK)"))?;
+		let (Some(load), Some(_)) = (call.load, &call.name) else {
+			if let Some(local) = self.code.local_at(call.function, call.call) {
+				return Err(format!(
+					"the call at instruction {} calls the function in local \"{local}\": renaming where it's looked up would change every use of the local, not just this call",
+					call.call
+				));
 			}
-			return match instr.op {
-				Op::PrepCallK | Op::GetK | Op::Load => self.code.literals.get(instr.arg1 as usize)?.as_text().map(|t| t.into_owned()),
-				_ => None,
-			};
-		}
-		None
+			return Err(format!("the call at instruction {} doesn't look its function up by name, so there is no name to change", call.call));
+		};
+		let literal = self.add_literal(vm, &SqStrongRef::constant(vm, Constant::String(name.as_bytes().to_vec())));
+		self.code.get_mut(load).expect("found").arg1 = literal;
+		Ok(())
 	}
 
 	/// Instruction `i` as a table.

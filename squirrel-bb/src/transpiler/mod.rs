@@ -3,7 +3,7 @@
 //! script loads. For mod authors: `docs/modding.md`, "Transpiler hooks".
 //!
 //! - [`api`]: the script API (`mod.transpile`; `listFunctions`, `printFunctions`,
-//!   `disassemble` and `Op` in `ModernEngine.Transpiler`).
+//!   `disassemble`, `preview` and `Op` in `ModernEngine.Transpiler`).
 //! - [`code_object`]: the `_code` object a transpiler gets, and its matchers.
 //! - [`edit`]: what that object edits, and instructions as tables.
 //! - [`report`]: how a failed transpiler is reported.
@@ -15,9 +15,12 @@
 //! from a patched function (every `inherit`/`new` level, every wrapper a hook framework
 //! puts around it) runs the patched code: there is no wrapper and no cost per call.
 //!
-//! A script that has already loaded can't be a target: `add` throws. A transpiler that
-//! fails (it throws, or the verifier rejects its output: `squirrel::bytecode::verify`) is reported to
-//! the player ([`report`]) and its function stays as the transpilers before it left it.
+//! A script that has already loaded can't be a target: `transpile` throws. A transpiler
+//! that fails (it throws, or the verifier rejects its output: `squirrel::bytecode::verify`)
+//! is reported to the player ([`report`]) and its function stays as the transpilers
+//! before it left it. One that skips (`_code.skip(reason)`: the code isn't what it was
+//! written for, say the game fixed the bug itself) leaves it the same way, logged as a
+//! warning only.
 
 mod api;
 mod code_object;
@@ -26,14 +29,16 @@ mod report;
 
 use std::collections::HashMap;
 
-use squirrel::bytecode::{self, Code, FunctionPath, FunctionProto, disasm};
+use squirrel::bytecode::{self, Code, FunctionPath, FunctionProto};
 use squirrel::{SQVM, SqStrongRef};
 
 pub(crate) use api::{install, offer_mod_method};
 use code_object::Classes;
 use edit::Edit;
 
-/// One `Transpiler.add`.
+use crate::html_log::{self, Class};
+
+/// One `mod.transpile`.
 pub(crate) struct Registration {
 	pub(crate) mod_id: String,
 	pub(crate) function: FunctionPath,
@@ -55,6 +60,8 @@ pub(crate) struct Transpilers {
 	mods_started: bool,
 	/// Every failure reported so far, as reported.
 	pub(crate) errors: Vec<String>,
+	/// Every skip (`_code.skip`) logged so far, as logged.
+	pub(crate) skips: Vec<String>,
 }
 
 /// What loaded a script.
@@ -158,10 +165,18 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 			}
 		};
 		let held = objects.get(&indices).cloned().unwrap_or_default();
-		match run_one(vm, &classes, &r, script, &function, at(&root, &indices), held) {
-			Ok((patched, held)) => {
-				*at_mut(&mut root, &indices) = patched;
-				objects.insert(indices, held);
+		match run_one(vm, &classes, &r.transpiler, script, &function, at(&root, &indices), held) {
+			Ok(Outcome::Changed { proto, edit }) => {
+				*at_mut(&mut root, &indices) = proto;
+				objects.insert(indices, edit.objects);
+			}
+			Ok(Outcome::Skipped(reason, threw)) => {
+				let text = report::skipped(&r.mod_id, script, &function, &reason);
+				html_log::engine(Class::Warning, "Transpiler", &text);
+				state.borrow_mut().transpilers.skips.push(text);
+				if let Some(message) = threw {
+					fail(&r.mod_id, &function, &message);
+				}
 			}
 			Err(message) => fail(&r.mod_id, &function, &message),
 		}
@@ -187,31 +202,45 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 	patched
 }
 
-/// Run one transpiler on `function`'s code, and give back what it left once verified,
-/// with its object literals.
-fn run_one(
+/// What a transpiler did with its function.
+pub(crate) enum Outcome {
+	/// Changed it (or left it as it was without skipping): the code to load, verified,
+	/// and the edit it came from (its object literals, its disassembly).
+	Changed { proto: FunctionProto, edit: Edit },
+	/// Skipped it (`_code.skip(reason)`): the function stays as it was. The second is
+	/// what it threw after skipping, an error all the same.
+	Skipped(String, Option<String>),
+}
+
+/// Run `transpiler` on `function`'s code (`proto`, whose object literals are `objects`).
+pub(crate) fn run_one(
 	vm: &SQVM,
 	classes: &Classes,
-	r: &Registration,
+	transpiler: &SqStrongRef,
 	script: &str,
 	function: &str,
 	proto: &FunctionProto,
 	objects: Vec<(usize, SqStrongRef)>,
-) -> Result<(FunctionProto, Vec<(usize, SqStrongRef)>), String> {
+) -> Result<Outcome, String> {
 	let code = Code::decode(proto).map_err(|e| format!("its code can't be read: {e}"))?;
-	let (object, shared) = classes.code_object(vm, Edit { code, objects }, script, function);
-	let result = r.transpiler.call(vm, (object,));
+	let (object, shared) = classes.code_object(vm, Edit::new(code, objects), script, function);
+	let result = transpiler.call(vm, (object,));
 	// The object is spent either way: a transpiler that kept it can't change code that
 	// has already loaded.
 	let edit = shared.borrow_mut().take();
-	result.map_err(|e| format!("the transpiler threw: {e}"))?;
 	let edit = edit.ok_or("the transpiler's code object was lost")?;
+	if let Some(reason) = edit.skipped {
+		// A skip stands even when the transpiler threw after it: it said why. The throw
+		// is still a bug in it.
+		return Ok(Outcome::Skipped(reason, result.err().map(|e| format!("the transpiler threw after skipping it: {e}"))));
+	}
+	result.map_err(|e| format!("the transpiler threw: {e}"))?;
 	let patched = edit.code.encode().map_err(|e| format!("its code is broken: {e}"))?;
 	bytecode::verify(&patched).map_err(|e| {
-		let line = e.instruction.map(|i| format!(" (`{}`)", disasm::instruction_text(&edit.code, i))).unwrap_or_default();
+		let line = e.instruction.map(|i| format!(" (`{}`)", edit.instruction_text(vm, i))).unwrap_or_default();
 		format!("the code it made is unsafe to run, so it was rejected: {e}{line}")
 	})?;
-	Ok((patched, edit.objects))
+	Ok(Outcome::Changed { proto: patched, edit })
 }
 
 fn at<'a>(root: &'a FunctionProto, indices: &[usize]) -> &'a FunctionProto {

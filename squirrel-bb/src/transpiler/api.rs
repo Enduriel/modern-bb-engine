@@ -10,6 +10,10 @@
 //!   - `listFunctions(script)`: every function in the script's code as
 //!     `{ path, name, line, params }`, without running it; `printFunctions(script)` logs
 //!     them; `disassemble(script, function)` gives that function's code as text;
+//!   - `preview(script, function, transpiler)`: run `transpiler` on that function's
+//!     code as `mod.transpile` would, loading nothing: `{ disassembly, skipped }` (the
+//!     verified result, or `skipped` the reason it gave `_code.skip`); throws what
+//!     would have been reported;
 //!   - `Op`: the opcodes by name (`ModernEngine.Transpiler.Op.Load`).
 
 use squirrel::bytecode::{self, Constant, FunctionEntry, FunctionPath, FunctionProto};
@@ -76,11 +80,35 @@ pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedSt
 			Ok(super::code_object::disassemble(&code))
 		})
 	};
+	let preview = {
+		let state = state.clone();
+		vm.make_closure(move |vm: &SQVM, script: &str, function: &str, transpiler: SqStrongRef| -> Result<SqStrongRef, String> {
+			let norm = normalize_path(script);
+			let root = read_code(vm, &state, &norm)?;
+			let path = FunctionPath::parse(function).map_err(|e| e.to_string())?;
+			let proto = path.resolve(&root).map_err(|e| e.to_string())?;
+			let classes = state.borrow().transpilers.classes.clone().expect("installed");
+			let mut out = SqTable::new(vm);
+			match super::run_one(vm, &classes, &transpiler, &norm, function, proto, Vec::new())? {
+				super::Outcome::Changed { edit, .. } => {
+					out.set("disassembly", edit.disassemble(vm));
+					out.set("skipped", SqRef::Null);
+				}
+				super::Outcome::Skipped(_, Some(threw)) => return Err(threw),
+				super::Outcome::Skipped(reason, None) => {
+					out.set("disassembly", super::code_object::disassemble(&squirrel::bytecode::Code::decode(proto).map_err(|e| e.to_string())?));
+					out.set("skipped", reason);
+				}
+			}
+			Ok(out.to_strong())
+		})
+	};
 	let op = op_table(vm);
 	let mut table = SqTable::new(vm);
 	table.set("listFunctions", list);
 	table.set("printFunctions", print);
 	table.set("disassemble", disassemble);
+	table.set("preview", preview);
 	table.set("Op", op);
 	table.to_strong()
 }

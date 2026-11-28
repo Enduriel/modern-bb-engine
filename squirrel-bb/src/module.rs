@@ -239,6 +239,11 @@ impl<S: ScriptSource + 'static> ModuleSystem<S> {
 		self.state.borrow().transpilers.errors.clone()
 	}
 
+	/// Every transpiler skip (`_code.skip`) logged so far, as logged.
+	pub fn transpiler_skips(&self) -> Vec<String> {
+		self.state.borrow().transpilers.skips.clone()
+	}
+
 	/// Load, compile and run the script at `path` (once). Host entry point for the
 	/// `this.include` semantics — e.g. running `preload`.
 	///

@@ -76,10 +76,10 @@ fn a_literal_change_applies_when_the_script_loads() {
 		.run_script(
 			r#"
 			::Hooks.register("mod_a", "1.0.0", "mod_a").transpile("scripts/skills/slash", "getChance", function( _code ) {
-				_code.setLiteral(_code.findLiteral(0.25), 0.5);
+				_code.replaceLiteral(0.25, 0.5);
 			});
 			::Hooks.register("mod_b", "1.0.0", "mod_b").transpile("scripts/skills/slash", "getName", function( _code ) {
-				_code.setLiteral(_code.findLiteral("Slash"), "Chop");
+				_code.replaceLiteral("Slash", "Chop");
 			});
 			"#,
 			"mods",
@@ -101,10 +101,10 @@ fn transpilers_chain_in_registration_order() {
 			r#"
 			::Hooks.register("mod_a", "1.0.0", "mod_a").transpile("scripts/skills/slash", "twice.#0", function( _code ) {
 				::seenByA <- _code.getLiteral(_code.findLiteral(0.25));
-				_code.setLiteral(_code.findLiteral(0.25), 1.0);
+				_code.replaceLiteral(0.25, 1.0);
 			});
 			::Hooks.register("mod_b", "1.0.0", "mod_b").transpile("scripts/skills/slash", "twice.#0", function( _code ) {
-				_code.setLiteral(_code.findLiteral(1.0), 2.0);
+				_code.replaceLiteral(1.0, 2.0);
 			});
 			"#,
 			"mods",
@@ -121,14 +121,14 @@ fn a_failing_transpiler_is_reported_and_leaves_its_function_alone() {
 		.run_script(
 			r#"
 			::Hooks.register("mod_bad", "1.0.0", "mod_bad").transpile("scripts/skills/slash", "getChance", function( _code ) {
-				_code.setLiteral(_code.findLiteral(0.25), 9.0);
+				_code.replaceLiteral(0.25, 9.0);
 				throw "oops";
 			});
 			::Hooks.register("mod_missing", "1.0.0", "mod_missing").transpile("scripts/skills/slash", "getName", function( _code ) {
 				_code.findLiteral("Bash");
 			});
 			::Hooks.register("mod_good", "1.0.0", "mod_good").transpile("scripts/skills/slash", "getChance", function( _code ) {
-				_code.setLiteral(_code.findLiteral(0.25), 0.75);
+				_code.replaceLiteral(0.25, 0.75);
 			});
 			"#,
 			"mods",
@@ -160,7 +160,7 @@ fn add_throws_for_a_loaded_script_a_missing_script_or_a_bad_path() {
 	let not_fn = engine2
 		.run_script(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChance", 5);"#, "mod")
 		.expect_err("not a function");
-	assert!(not_fn.contains("parameter 3 has an invalid type"), "{not_fn}");
+	assert!(not_fn.contains("parameter 3 has an invalid type") && not_fn.contains("expected: 'function'"), "{not_fn}");
 	let early = engine2
 		.run_script(r#"::Hooks.early.transpile("scripts/skills/slash", "getChance", @(c) null);"#, "mod")
 		.map(|_| "registered");
@@ -206,7 +206,7 @@ fn the_code_object_is_spent_once_its_transpiler_returns() {
 		)
 		.unwrap();
 	engine.include("scripts/skills/slash").unwrap();
-	let err = engine.run_script("::kept.setLiteral(0, 1.0);", "late").expect_err("spent");
+	let err = engine.run_script("::kept.replaceLiteral(0.25, 1.0);", "late").expect_err("spent");
 	assert!(err.contains("already loaded"), "{err}");
 }
 
@@ -421,4 +421,218 @@ fn without_modern_hooks_there_is_no_transpile() {
 	engine.run_script("::has <- (\"add\" in ::ModernEngine.Transpiler) ? \"yes\" : \"no\";", "check").unwrap();
 	assert_eq!(string(&engine, "::has"), "no", "registering is mod.transpile only");
 	assert_eq!(float(&engine, "::ModernEngine.Transpiler.Op.Load.tofloat()"), 1.0, "the utilities don't need Modern Hooks");
+}
+
+const CALLS: &str = r#"
+	::lib <- {
+		function max( _a, _b ) { return _a > _b ? _a : _b; }
+		function maxf( _a, _b ) { return "f"; }
+	};
+	::calls <- {
+		function pick( _a ) { return ::lib.max(_a, 2) + ::lib.max(1, _a); }
+	};
+"#;
+
+#[test]
+fn calls_by_name_their_parts_and_renaming() {
+	let engine = engine_with(HashMap::from([("scripts/calls", CALLS)]));
+	engine
+		.run_script(
+			r#"
+			local Op = ::ModernEngine.Transpiler.Op;
+			::Hooks.register("mod_a", "1.0.0", "A").transpile("scripts/calls", "pick", function( _code ) {
+				local preps = _code.findAll(Op.PrepCallK, { callee = "max" }, 2);
+				local second = _code.callInfo(preps[1]);
+				::info <- second;
+				::firstArg <- _code.get(_code.lastWriteOf(second.args[0], second.call)).op;
+				::secondArg <- _code.get(_code.lastWriteOf(second.args[1], second.call)).op;
+				::callCount <- _code.findAll(null, { callee = "max" }).len();
+				try { _code.findAll(Op.PrepCallK, { callee = "max" }, 3); } catch (e) { ::wrongCount <- e; }
+				_code.matcher().findCall("max").renameCall("maxf");
+			});
+			"#,
+			"mods",
+		)
+		.expect("registers");
+	engine.include("scripts/calls").expect("loads");
+	assert!(engine.modules().transpiler_errors().is_empty(), "{:?}", engine.modules().transpiler_errors());
+	assert_eq!(string(&engine, "::calls.pick(5)"), "f5", "the first call renamed, the second untouched");
+	assert_eq!(string(&engine, "::info.name"), "max");
+	assert_eq!(float(&engine, "::info.args.len().tofloat()"), 2.0);
+	assert_eq!(float(&engine, "(::firstArg == ::ModernEngine.Transpiler.Op.LoadInt ? 1.0 : 0.0)"), 1.0);
+	assert_eq!(float(&engine, "(::secondArg == ::ModernEngine.Transpiler.Op.Move ? 1.0 : 0.0)"), 1.0);
+	assert_eq!(float(&engine, "::callCount.tofloat()"), 4.0, "each call's PrepCallK and its TailCall/Call");
+	let wrong = string(&engine, "::wrongCount");
+	assert!(wrong.contains("3 of PrepCallK with { callee = \"max\" } expected") && wrong.contains("found 2"), "{wrong}");
+}
+
+#[test]
+fn a_call_through_a_local_cant_be_renamed_alone() {
+	let local = r#"
+		::viaLocal <- {
+			function run() { local f = ::lib.max; return f(1, 2) + f(3, 4); }
+		};
+	"#;
+	let engine = engine_with(HashMap::from([("scripts/calls", CALLS), ("scripts/local", local)]));
+	engine
+		.run_script(
+			r#"
+			local Op = ::ModernEngine.Transpiler.Op;
+			::Hooks.register("mod_a", "1.0.0", "A").transpile("scripts/local", "run", function( _code ) {
+				local m = _code.matcher().find(Op.Call);
+				::name <- _code.callInfo(m.pos()).name;
+				try { m.renameCall("maxf"); } catch (e) { ::renameError <- e; }
+				try { _code.matcher().findCall("max"); } catch (e) { ::findError <- e; }
+			});
+			"#,
+			"mods",
+		)
+		.expect("registers");
+	engine.include("scripts/calls").expect("loads");
+	engine.include("scripts/local").expect("loads");
+	assert!(engine.modules().transpiler_errors().is_empty(), "{:?}", engine.modules().transpiler_errors());
+	assert_eq!(string(&engine, "(::name == null) ? \"null\" : ::name"), "null", "the name is the local's value");
+	let error = string(&engine, "::renameError");
+	assert!(error.contains("local \"f\""), "{error}");
+	assert!(string(&engine, "::findError").contains("no call of \"max\""));
+	assert_eq!(float(&engine, "::viaLocal.run().tofloat()"), 6.0, "both calls still call max");
+}
+
+#[test]
+fn a_transpiler_can_ask_and_skip() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			local Op = ::ModernEngine.Transpiler.Op;
+			::Hooks.register("mod_fix", "1.0.0", "Fix").transpile("scripts/skills/slash", "getName", function( _code ) {
+				::found <- _code.matcher().tryFind(Op.Load, { literal = "Bash" });
+				if (!_code.has(Op.Load, { literal = "Bash" }))
+				{
+					_code.skip("no \"Bash\" here: already fixed");
+					try { _code.len(); } catch (e) { ::afterSkip <- e; }
+					return;
+				}
+				_code.replaceLiteral("Bash", "Chop");
+			});
+			::Hooks.register("mod_other", "1.0.0", "Other").transpile("scripts/skills/slash", "getChance", function( _code ) {
+				_code.matcher().tryFind(Op.Load, { literal = 0.25 }).setLiteral(0.5);
+			});
+			"#,
+			"mods",
+		)
+		.expect("registers");
+	engine.include("scripts/skills/slash").expect("loads");
+	assert!(engine.modules().transpiler_errors().is_empty(), "a skip isn't an error: {:?}", engine.modules().transpiler_errors());
+	let skips = engine.modules().transpiler_skips();
+	assert_eq!(skips.len(), 1, "{skips:?}");
+	assert!(skips[0].contains("mod_fix") && skips[0].contains("skipped it") && skips[0].contains("already fixed"), "{skips:?}");
+	assert_eq!(string(&engine, "::skill.getName()"), "Slash");
+	assert_eq!(float(&engine, "::skill.getChance()"), 0.5, "tryFind found it");
+	assert_eq!(string(&engine, "(::found == null) ? \"null\" : \"matcher\""), "null");
+	assert!(string(&engine, "::afterSkip").contains("skipped"), "after a skip the code can't change");
+}
+
+#[test]
+fn a_throw_after_a_skip_is_still_an_error() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			::Hooks.register("mod_fix", "1.0.0", "Fix").transpile("scripts/skills/slash", "getName", function( _code ) {
+				_code.skip("not needed");
+				throw "a bug after the skip";
+			});
+			"#,
+			"mods",
+		)
+		.expect("registers");
+	engine.include("scripts/skills/slash").expect("loads");
+	let skips = engine.modules().transpiler_skips();
+	assert!(skips.len() == 1 && skips[0].contains("not needed"), "the skip stands: {skips:?}");
+	let errors = engine.modules().transpiler_errors();
+	assert_eq!(errors.len(), 1, "{errors:?}");
+	assert!(errors[0].contains("mod_fix") && errors[0].contains("a bug after the skip"), "{errors:?}");
+	assert_eq!(string(&engine, "::skill.getName()"), "Slash");
+}
+
+#[test]
+fn preview_runs_a_transpiler_without_loading_anything() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			local T = ::ModernEngine.Transpiler;
+			function namedHook( _skill ) {}
+			::changed <- T.preview("scripts/skills/slash", "getChance", function( _code ) {
+				_code.replaceLiteral(0.25, 0.5);
+				_code.insertBefore(0, _code.callHook(namedHook, ["this"]));
+			});
+			::skipped <- T.preview("scripts/skills/slash", "getName", @(_code) _code.skip("not needed"));
+			try { T.preview("scripts/skills/slash", "getName", @(_code) _code.findLiteral("Bash")); } catch (e) { ::thrown <- e; }
+			"#,
+			"mods",
+		)
+		.expect("previews");
+	let text = string(&engine, "::changed.disassembly");
+	assert!(text.contains("(0.5)") && text.contains("<function namedHook>"), "{text}");
+	assert_eq!(string(&engine, "(::changed.skipped == null) ? \"null\" : ::changed.skipped"), "null");
+	assert_eq!(string(&engine, "::skipped.skipped"), "not needed");
+	assert!(string(&engine, "::skipped.disassembly").contains("\"Slash\""));
+	assert!(string(&engine, "::thrown").contains("no literal \"Bash\""), "{}", string(&engine, "::thrown"));
+	// Nothing loaded: the script can still be a target, and loads unchanged.
+	engine
+		.run_script(r#"::Hooks.register("mod_a", "1.0.0", "A").transpile("scripts/skills/slash", "getChance", @(_code) null);"#, "mods")
+		.expect("still a target");
+	engine.include("scripts/skills/slash").expect("loads");
+	assert_eq!(float(&engine, "::skill.getChance()"), 0.25);
+}
+
+/// Scripts as source text, and some as this VM's bytecode (as a `.cnut` file loads).
+struct SourceAndBytecode {
+	source: HashMap<&'static str, &'static str>,
+	bytecode: HashMap<&'static str, Vec<u8>>,
+}
+
+impl ScriptSource for SourceAndBytecode {
+	fn load(&self, path: &str) -> Option<LoadedScript> {
+		if let Some(b) = self.bytecode.get(path) {
+			return Some(LoadedScript::Bytecode(b.clone()));
+		}
+		self.source.get(path).map(|s| LoadedScript::Source(s.as_bytes().to_vec()))
+	}
+	fn list_prefix(&self, _prefix: &str) -> Option<Vec<String>> {
+		None
+	}
+}
+
+/// A float literal matches as a mod writes it, in a source target as in a compiled one:
+/// the mod's script computes in single precision, so its `0.1` is rounded, and the
+/// target's literals are rounded the same way before its transpilers run.
+#[test]
+fn a_float_literal_matches_in_source_and_compiled_targets() {
+	const TARGET: &str = "::t <- { function f() { return 0.1; } };";
+	const MOD: &str = r#"
+		foreach (target in ["scripts/ts", "scripts/tc"]) {
+			// A preview sees the code as the transpiler will.
+			::ModernEngine.Transpiler.preview(target, "f", function( _code ) { _code.replaceLiteral(0.1, 0.2); });
+			::Hooks.register("m", "1.0.0", "m").transpile(target, "f", function( _code ) { _code.replaceLiteral(0.1, 0.2); });
+		}
+	"#;
+	let compiler = squirrel::SQVM::new(1024);
+	let compiled = compiler.compile(TARGET, "scripts/tc.nut").unwrap().write_closure(&compiler).unwrap();
+	let scripts = SourceAndBytecode {
+		source: HashMap::from([("scripts/config/modern_hooks", HOOKS), ("scripts/m", MOD), ("scripts/ts", TARGET)]),
+		bytecode: HashMap::from([("scripts/tc", compiled)]),
+	};
+	let mut engine = Engine::new(scripts);
+	engine.vm_mut().set_print_handler(|_| {});
+	engine.include("scripts/config/modern_hooks").expect("Modern Hooks' config");
+	engine.include("scripts/m").expect("the mod");
+	for target in ["scripts/ts", "scripts/tc"] {
+		engine.include(target).expect("loads");
+		assert!(engine.modules().transpiler_errors().is_empty(), "{target}: {:#?}", engine.modules().transpiler_errors());
+		engine.run_script("::out <- ::t.f();", "read").expect("runs");
+		assert_eq!(SqTable::root(engine.vm()).get::<f64>("out"), Some(f64::from(0.2f32)), "{target}");
+	}
 }
