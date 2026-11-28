@@ -36,6 +36,9 @@ pub(crate) const TILE_ALWAYS: u32 = 2;
 pub(crate) const TILE_OCCUPIED: u32 = 4;
 
 impl WorldTile {
+	/// A tile's bytes in a save.
+	const BYTES: usize = 1 + 4 + 8;
+
 	fn read(r: &mut SaveReader) -> Result<Self, String> {
 		let i0c = r.u8()? as i8;
 		let flags = r.u32()?;
@@ -82,8 +85,15 @@ pub(crate) struct Grid {
 }
 
 impl Grid {
-	pub fn len(&self) -> usize {
-		(self.width.max(0) * self.height.max(0)) as usize
+	/// The tiles of a `width` x `height` map, or `None` for a size no map has: a
+	/// negative side, one side of none, or more tiles than can be counted. (The
+	/// original takes the product of the two as they are.)
+	pub fn tile_count(width: i32, height: i32) -> Option<usize> {
+		let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+		if (w == 0) != (h == 0) {
+			return None;
+		}
+		w.checked_mul(h)
 	}
 }
 
@@ -309,20 +319,23 @@ impl Scene {
 		if r.bool()? {
 			let origin = (wire::i32(r)?, wire::i32(r)?);
 			let (width, height) = (wire::i32(r)?, wire::i32(r)?);
-			let mut grid = Grid {
-				origin,
-				width,
-				height,
-				tiles: Vec::new(),
-			};
-			grid.tiles = (0..grid.len()).map(|_| WorldTile::read(r)).collect::<Result<Vec<_>, _>>()?;
-			s.grid = Some(grid);
+			// The size is the file's word: it must be a map's, and one the file has the
+			// tiles of. A map of any size the scripts asked for passes (the layout has no
+			// limit of its own; see `super::MAX_MAP`); what can't is a size whose tiles
+			// the rest of the file couldn't hold.
+			let count = Grid::tile_count(width, height)
+				.ok_or_else(|| format!("the saved map's size ({width} x {height}) is no map's"))?;
+			if count > r.rest().len() / WorldTile::BYTES {
+				return Err(format!("the saved map's size ({width} x {height}) is more tiles than the save holds"));
+			}
+			let tiles = (0..count).map(|_| WorldTile::read(r)).collect::<Result<Vec<_>, _>>()?;
+			s.grid = Some(Grid { origin, width, height, tiles });
 		}
 		s.e0 = r.u32()?;
 		if r.u16()? != 0 {
 			return Err("a saved scene with free scene objects (not in the world's saves)".to_string());
 		}
-		let tiles = s.grid.as_ref().map_or(0, Grid::len);
+		let tiles = s.grid.as_ref().map_or(0, |g| g.tiles.len());
 		for _ in 0..r.u8()? {
 			let mut l = Layer {
 				u2c: Some(r.u32()?),
@@ -374,5 +387,67 @@ impl Scene {
 	/// The named layer `name`.
 	pub fn layer(&self, name: &str) -> Option<&Layer> {
 		self.layers.iter().find(|l| l.name == name.as_bytes())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::super::stream::StrLen;
+	use super::*;
+
+	/// A scene with a grid of the size given and `tiles` tiles, as written.
+	fn scene_bytes(width: i32, height: i32, tiles: usize) -> Vec<u8> {
+		let scene = Scene {
+			d4: 41,
+			name: Vec::new(),
+			ambient_color: [0xff; 4],
+			ambient_saturation: 1.0,
+			b8: 0,
+			zeros: [0; 3],
+			r28: [0; 8],
+			grid: Some(Grid {
+				origin: (0, 2),
+				width,
+				height,
+				tiles: vec![WorldTile::default(); tiles],
+			}),
+			e0: 1,
+			layers: Vec::new(),
+		};
+		let mut w = SaveWriter {
+			strings: StrLen::U16,
+			..SaveWriter::default()
+		};
+		scene.write(&mut w);
+		w.buf
+	}
+
+	fn read(bytes: Vec<u8>) -> Result<Scene, String> {
+		Scene::read(&mut SaveReader::with(bytes, StrLen::U16))
+	}
+
+	#[test]
+	fn a_grid_reads_as_many_tiles_as_its_size_says() {
+		let scene = read(scene_bytes(3, 2, 6)).unwrap();
+		assert_eq!(scene.grid.unwrap().tiles.len(), 6);
+		assert_eq!(read(scene_bytes(0, 0, 0)).unwrap().grid.unwrap().tiles.len(), 0);
+	}
+
+	/// A size no map has: negative, one side of none, or more tiles than an `i32` counts
+	/// (65536 x 65536 wraps to 0). Each once read as a grid of no tiles, which the map
+	/// then indexed by its size.
+	#[test]
+	fn a_grid_of_an_impossible_size_fails_the_read() {
+		for (width, height) in [(-1, -1), (-3, 2), (2, -3), (65536, 65536), (i32::MAX, i32::MAX), (0, 5), (5, 0)] {
+			let e = read(scene_bytes(width, height, 0)).expect_err(&format!("{width} x {height}"));
+			assert!(e.contains("map"), "{width} x {height}: {e}");
+		}
+	}
+
+	/// A size the file has no tiles for fails before anything is read for it.
+	#[test]
+	fn a_grid_larger_than_the_file_fails_the_read() {
+		let e = read(scene_bytes(140, 170, 100)).unwrap_err();
+		assert!(e.contains("map"), "{e}");
 	}
 }

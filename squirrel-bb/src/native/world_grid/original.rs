@@ -62,6 +62,16 @@ impl WorldGrid {
 		let Some(grid) = &scene.grid else {
 			return Err("the saved world has no map".to_string());
 		};
+		// A scene read from a save has as many tiles as its size says (`Scene::read`);
+		// one that doesn't is refused here, before the tiles are taken by their place.
+		if Grid::tile_count(grid.width, grid.height) != Some(grid.tiles.len()) {
+			return Err(format!(
+				"the saved map's size ({} x {}) isn't that of its {} tiles",
+				grid.width,
+				grid.height,
+				grid.tiles.len()
+			));
+		}
 		let (w, h) = (i64::from(grid.width), i64::from(grid.height));
 		g.redrawn();
 		let drawn = scene.layer("tiles").and_then(|l| match &l.body {
@@ -284,4 +294,48 @@ fn region_texts(scene: &Scene) -> Vec<SceneRegionText> {
 			_ => None,
 		})
 		.collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A scene whose grid says `width` x `height` and has `tiles` tiles.
+	fn scene(width: i32, height: i32, tiles: usize) -> Scene {
+		Scene {
+			d4: 41,
+			name: Vec::new(),
+			ambient_color: [0xff; 4],
+			ambient_saturation: 1.0,
+			b8: 0,
+			zeros: [0; 3],
+			r28: [0; 8],
+			grid: Some(Grid {
+				origin: (0, 2),
+				width,
+				height,
+				tiles: vec![WorldTile::default(); tiles],
+			}),
+			e0: 1,
+			layers: Vec::new(),
+		}
+	}
+
+	#[test]
+	fn a_saved_map_loads_at_its_size() {
+		let grid = WorldGrid::new();
+		grid.load_original(&scene(3, 2, 6)).unwrap();
+		let g = grid.grid.borrow();
+		assert_eq!((g.width, g.height, g.tiles.len()), (3, 2, 6));
+	}
+
+	/// The map never indexes past the tiles the save has, whatever its size says.
+	#[test]
+	fn a_map_whose_size_and_tiles_disagree_fails_the_load() {
+		for (width, height, tiles) in [(-1, -1, 0), (3, 2, 5), (3, 2, 7), (65536, 65536, 0), (-2, -3, 6)] {
+			let grid = WorldGrid::new();
+			assert!(grid.load_original(&scene(width, height, tiles)).is_err(), "{width} x {height} with {tiles} tiles");
+			assert_eq!(grid.grid.borrow().tiles.len(), 0, "the map is left as it was");
+		}
+	}
 }
