@@ -390,6 +390,11 @@ To see what there is, without loading the script:
 - `::ModernEngine.Transpiler.disassemble(script, function)` returns that function's code
   as text, one instruction per line (also `_code.disassemble()`, for the code as it is
   while you change it).
+- `::ModernEngine.Transpiler.preview(script, function, transpiler)` runs a transpiler on
+  that function as `transpile` would, and returns `{ disassembly, skipped }`: the code
+  it made, checked as below (or, when it skipped, the code unchanged and `skipped` its
+  reason). It throws the error `transpile` would have reported. To try a transpiler
+  without registering it, and in your mod's tests.
 
 These read the file that would load (a mod's copy over the game's) and never run it,
 so they don't count as loading it.
@@ -422,35 +427,82 @@ front of an instruction reports its source line; code inserted after one, that o
 | `len()` | The number of instructions |
 | `get(i)`, `set(i, instruction)` | Read or change instruction `i` |
 | `find(op, filter = null, from = 0)` | The number of the first instruction from `from` on with opcode `op` (`null`: any) that matches `filter`. Throws when there is none |
-| `findAll(op = null, filter = null)` | The numbers of all that match (maybe none) |
+| `findAll(op = null, filter = null, count = null)` | The numbers of all that match. With `count`, throws unless exactly that many do |
+| `has(op, filter = null)` | Whether any instruction matches. Doesn't throw |
+| `callInfo(i)` | The call at `i` (see "Calls") |
+| `lastWriteOf(register, before)` | The number of the instruction that last writes `register` (a number or a local's name) before instruction `before` runs, or `null` (see "Calls") |
 | `insertBefore(i, instructions)`, `insertAfter(i, instructions)` | Insert one instruction table or an array of them; returns where the first went |
 | `remove(i, count = 1)` | Remove instructions. Jumps to a removed one go to the one after it |
 | `retarget(from, to)` | Send the jumps to instruction `from` to `to` instead |
 | `matcher()` | A matcher over this code (below) |
 | `callHook(function, arguments = [], into = null)` | The instructions that call `function` (any function: yours, a closure, a native) with `this` the root table and `arguments` (an array of registers or locals' names), and store what it returns in `into` (a register or a local's name; dropped when `null`). For `insertBefore`/`insertAfter`. It uses new registers, so no local is touched |
-| `getLiterals()`, `getLiteral(i)`, `setLiteral(i, value)`, `findLiteral(value)`, `addLiteral(value)` | The function's literal table. `setLiteral` changes every instruction reading that literal; a matcher's `setLiteral` changes one. Any value can be a literal, a function or table too. `findLiteral` throws when there is none |
+| `getLiterals()`, `getLiteral(i)`, `findLiteral(value)`, `addLiteral(value)` | The function's literal table, by index. Any value can be a literal, a function or table too. `findLiteral` throws when there is none |
+| `replaceLiteral(old, new)` | Replace the literal `old` with `new` for every instruction that reads it; returns its index. Throws when there is none. To change one instruction's literal, use a matcher's `setLiteral` |
 | `allocTemp()` | A new register no local uses |
 | `registerOf(name, at = 0)` | The register of a parameter or local alive at instruction `at` |
 | `getParams()` | The parameters' names, `this` first |
 | `disassemble()` | The code as text |
+| `skip(reason)` | Leave the function as it was (see "When the code isn't what you expect") |
 | `getScript()`, `getFunction()` | What this is the code of |
 
 A filter is a table with any of: `a`, `b`, `c`, `d` (that operand's value), `literal`
 (the value of a literal the instruction reads; give `null` for the opcode to find any
 instruction reading it, since the compiler often loads two literals with one `DLoad`:
-`this.m.Name = "Slash"` is one), `callee` (for a `Call`: the name of the
-function it calls, when it was looked up by name, as `this.getHitchance(…)`,
-`getHitchance(…)` and `::Math.rand(…)` are), `target` (the instruction a jump goes to).
+`this.m.Name = "Slash"` is one), `callee` (the name of the function a call calls, when
+it was looked up by name, as `this.getHitchance(…)`, `getHitchance(…)` and
+`::Math.rand(…)` are; it matches both the `Call` and the `PrepCallK` that looks the name
+up), `target` (the instruction a jump goes to).
 
 A matcher walks the code from the start. `find(op, filter = null)` moves it to the next
-instruction that matches, after the one it found last, and throws when there is none.
+instruction that matches, after the one it found last, and throws when there is none;
+`tryFind(op, filter = null)` does the same but returns `null` (and stays put) when there
+is none; `findCall(name)` moves it to the next call of the function named `name`.
 Then: `get()`, `set(instruction)`, `pos()` (its number), `setLiteral(value)` (gives that
 instruction a literal of its own: others that read the old one keep it; in a `DLoad`,
-the one the find's `literal` filter matched),
+the one the find's `literal` filter matched), `renameCall(name)` (on a call: makes it
+call the function named `name` instead, on the same object),
 `insertBefore(instructions, takeJumps = false)`, `insertAfter(instructions)`, and
 `remove()`. Each returns the matcher, so calls chain. A matcher keeps to the instruction
 it found while `_code` inserts or removes others; once that instruction is removed, its
 methods throw.
+
+### Calls
+
+A call `object.name(x, y)` is a `PrepCallK`, which looks `name` up in `object` and puts
+the function and `this` in two registers, then code that puts each argument in the
+registers after `this`, then the `Call`. To make a call use another function:
+
+```squirrel
+// Every ::Math.max in the function becomes ::Math.maxf; throws unless there are two.
+_code.findAll(::ModernEngine.Transpiler.Op.PrepCallK, { callee = "max" }, 2);
+local m = _code.matcher();
+m.findCall("max").renameCall("maxf");
+m.findCall("max").renameCall("maxf");
+```
+
+`_code.callInfo(i)`, with `i` the `Call` (or `TailCall`) or the `PrepCall`/`PrepCallK`
+that sets it up, returns `{ call, load, name, function, this, args, result }`: `call`
+the `Call`'s number, `load` the instruction that put the function in its register (or
+`null`), `name` the function's name when this call looks it up by name, `function` and `this`
+their registers, `args` the registers of the arguments after `this`, in order, and
+`result` the register the result goes to (`null`: dropped).
+
+A call looks its function up by name when the lookup is the call's own: a `PrepCallK`,
+or a `GetK` or `Load` into a register no local holds. A call of a function kept in a
+local (`local f = this.foo; f(); f(1);`) has no `name`: the name belongs to the local's
+value, which every use of `f` reads. So `findCall` and the `callee` filter don't find
+such a call, and `renameCall` on it throws; change the lookup itself (`set` or
+`setLiteral` on its `load`) to change every use of the local.
+
+`_code.lastWriteOf(register, before)` says which instruction computed a value: for
+argument 1 of a call, `_code.lastWriteOf(info.args[1], info.call)`. It returns `null`
+when nothing before writes the register (a parameter), or when the value could come
+from more than one place: a jump from elsewhere lands between the write and `before`
+(`x ? 1 : 2`, a loop that writes the register later), or a `catch` handler that puts the
+exception in it does. It is `null` too when code outside the function could write the
+register: a closure the function makes captures the local (it can write it whenever it
+runs), or a call between the write and `before` runs in registers that include it (a
+call's frame starts at its `this`). It never guesses.
 
 ### When it goes wrong
 
@@ -459,6 +511,27 @@ the code you expect, and a transpiler that did nothing would hide that. A transp
 that throws, or whose code fails the checks below, changes nothing: the function loads
 as the transpilers before it left it, and the error, naming your mod, the script and the
 function, is logged and shown in Modern Hooks' popup.
+
+### When the code isn't what you expect
+
+Sometimes a transpiler can tell the code isn't what it was written for, and that this
+is fine: a fix the game has since made itself, or another mod already made. Then ask
+(`has`, `tryFind`, `lastWriteOf`) and call `_code.skip(reason)`:
+
+```squirrel
+mod.transpile("scripts/factions/faction", "addPlayerRelationEx", function( _code ) {
+	local Op = ::ModernEngine.Transpiler.Op;
+	if (_code.has(Op.PrepCallK, { callee = "maxf" }))
+		return _code.skip("already uses maxf");
+	_code.matcher().findCall("max").renameCall("maxf");
+});
+```
+
+A skipped function loads as the transpilers before it left it, and the skip, with your
+reason, is logged as a warning, not shown to the player. After `skip`, `_code` can't
+change the code; a `skip` stands even when the transpiler throws after it, and the error
+is reported as well, as any other. Anything the transpiler didn't expect should still
+throw.
 
 The VM doesn't check its code: a wrong register, literal or jump would corrupt memory
 instead of raising an error. So every transpiler's result is checked before it loads,
@@ -473,8 +546,18 @@ and rejected (with the instruction at fault) unless:
 - exception traps (`PushTrap`/`PopTrap`) balance: every path reaches an instruction with
   the same number pushed, never pops more than it pushed, and returns with none;
 - `Yield` is only in a generator; `NewObj` reserves between 0 and 2^20 slots;
-  `LoadFloat` and a float `AppendArray` aren't used (they can't hold a float in this
-  64-bit VM: load a literal).
+  `LoadFloat` and a float `AppendArray` aren't used (see below).
+
+`LoadFloat`, and `AppendArray` with a float, are a limit of Squirrel itself, from how it
+handles 64-bit floats. These instructions keep the float in their 32-bit `b` operand, and
+the VM reads it back as a whole float. That only works when floats are 32-bit, as in the
+original game. This engine's floats are 64-bit, so the VM would read 8 bytes from the
+4-byte operand, taking the rest of the instruction as the float's other half, and load a
+wrong number with no error. Squirrel's own compiler never emits them when floats are
+wider than the operand: it puts the float in the literal table and loads it. Do the
+same, `Load` of `_code.addLiteral(1.5)`. The game's own scripts use `LoadFloat` (their
+floats are 32-bit). The engine turns each one into a `Load` of a literal when it loads
+them, so code a transpiler sees never contains one.
 
 What a transpiler can't change: the function's parameters, the outer values it reads,
 the functions declared in it, and whether it is a generator or takes `...`.
