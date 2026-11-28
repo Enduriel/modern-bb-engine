@@ -70,6 +70,7 @@ impl Json {
 		let mut parser = Parser {
 			bytes: text.as_bytes(),
 			pos: 0,
+			depth: 0,
 		};
 		let value = parser.value()?;
 		parser.skip_ws();
@@ -158,9 +159,19 @@ fn write_string(s: &str, out: &mut String) {
 	out.push('"');
 }
 
+/// How deep arrays and objects may nest in text the parser takes: the parser, and
+/// whatever walks the value after it, recurse once a level, and the page decides how
+/// deep its values go (the game's own are a few levels deep). The original follows
+/// arrays 10000 deep and objects 1000 deep, and ends at an object 10000 deep (its
+/// 1 MiB stack runs out). 1000 levels each way fit in an eighth of our game thread's
+/// 8 MiB (`sq_json`'s `the_deepest_values_cross_on_a_small_stack`).
+pub(crate) const MAX_DEPTH: usize = 1000;
+
 struct Parser<'a> {
 	bytes: &'a [u8],
 	pos: usize,
+	/// How many arrays and objects the value being read is inside.
+	depth: usize,
 }
 
 impl Parser<'_> {
@@ -203,12 +214,23 @@ impl Parser<'_> {
 			Some(b't') => self.literal("true", Json::Bool(true)),
 			Some(b'f') => self.literal("false", Json::Bool(false)),
 			Some(b'"') => self.string().map(Json::Str),
-			Some(b'[') => self.array(),
-			Some(b'{') => self.object(),
+			Some(b'[') => self.nested(Self::array),
+			Some(b'{') => self.nested(Self::object),
 			Some(b'-' | b'0'..=b'9') => self.number(),
 			Some(_) => Err(self.error("unexpected character")),
 			None => Err(self.error("unexpected end")),
 		}
+	}
+
+	/// Read an array or object with `read`, one level further in.
+	fn nested(&mut self, read: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
+		if self.depth >= MAX_DEPTH {
+			return Err(self.error("nested too deep"));
+		}
+		self.depth += 1;
+		let value = read(self);
+		self.depth -= 1;
+		value
 	}
 
 	fn array(&mut self) -> Result<Json, String> {
@@ -295,6 +317,17 @@ impl Parser<'_> {
 		Ok(digits)
 	}
 
+	/// The low surrogate escaped next (`\uDC00`–`\uDFFF`), taken; anything else is left.
+	fn low_surrogate(&mut self) -> Option<u32> {
+		let escape = self.bytes.get(self.pos..self.pos + 6)?;
+		let low = std::str::from_utf8(escape).ok()?.strip_prefix("\\u").and_then(|hex| u32::from_str_radix(hex, 16).ok())?;
+		if !(0xDC00..0xE000).contains(&low) {
+			return None;
+		}
+		self.pos += 6;
+		Some(low)
+	}
+
 	fn string(&mut self) -> Result<String, String> {
 		self.expect(b'"')?;
 		let mut out = String::new();
@@ -332,19 +365,14 @@ impl Parser<'_> {
 						b't' => out.push('\t'),
 						b'u' => {
 							let unit = self.hex4()?;
-							let c = if (0xD800..0xDC00).contains(&unit)
-								&& self.bytes[self.pos..].starts_with(b"\\u")
-							{
-								self.pos += 2;
-								let low = self.hex4()?;
-								char::from_u32(
-									0x10000
-										+ ((unit - 0xD800) << 10) + (low.wrapping_sub(0xDC00) & 0x3FF),
-								)
-							} else {
-								char::from_u32(unit)
+							// A high surrogate and the low one after it are one character.
+							let pair = (0xD800..0xDC00).contains(&unit).then(|| self.low_surrogate()).flatten();
+							let c = match pair {
+								Some(low) => char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)),
+								None => char::from_u32(unit),
 							};
-							// A lone surrogate (legal in JS strings) has no `char`.
+							// A surrogate without its other half (legal in JS strings) has
+							// no `char`; what follows it is read on its own.
 							out.push(c.unwrap_or('\u{FFFD}'));
 						}
 						_ => return Err(self.error("invalid escape")),
@@ -398,6 +426,38 @@ mod tests {
 		let value = Json::parse("\"\\u00e9\\ud83d\\ude00\"").unwrap();
 		assert_eq!(value, Json::Str("\u{e9}\u{1f600}".to_string()));
 		assert_eq!(Json::Str("\u{2028}".into()).to_text(), "\"\\u2028\"");
+	}
+
+	/// JS strings may hold any UTF-16 units, and `JSON.stringify` writes a surrogate
+	/// without its other half as an escape: each is U+FFFD, and what follows it is itself.
+	#[test]
+	fn a_surrogate_pairs_only_with_its_other_half() {
+		// The string of these UTF-16 units, each written as an escape, then `rest`.
+		let parse = |units: &[&str], rest: &str| {
+			let escapes: String = units.iter().map(|hex| format!("\\u{hex}")).collect();
+			Json::parse(&format!("\"{escapes}{rest}\""))
+		};
+		let text = |units: &[&str], rest: &str| parse(units, rest).unwrap();
+		assert_eq!(text(&["d83d", "de00"], ""), Json::Str("\u{1f600}".into()));
+		assert_eq!(text(&["d83d", "0041"], ""), Json::Str("\u{fffd}A".into()));
+		assert_eq!(text(&["d83d", "d83d", "de00"], ""), Json::Str("\u{fffd}\u{1f600}".into()));
+		assert_eq!(text(&["d83d", "d83d"], ""), Json::Str("\u{fffd}\u{fffd}".into()));
+		assert_eq!(text(&["d83d"], "x"), Json::Str("\u{fffd}x".into()));
+		assert_eq!(text(&["de00", "d83d"], ""), Json::Str("\u{fffd}\u{fffd}".into()));
+		assert!(parse(&["d83d", "00"], "").is_err());
+	}
+
+	/// The page can nest a value as deep as it likes (`a = [a]` in a loop); the parser
+	/// follows it only so far, on any stack.
+	#[test]
+	fn nesting_has_a_limit() {
+		let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+		assert!(Json::parse(&nested(super::MAX_DEPTH)).is_ok());
+		let error = Json::parse(&nested(super::MAX_DEPTH + 1)).unwrap_err();
+		assert!(error.contains("nested too deep"), "{error}");
+		let objects = format!("{}1{}", r#"{"a":"#.repeat(200_000), "}".repeat(200_000));
+		assert!(Json::parse(&objects).is_err());
+		assert!(Json::parse(&nested(200_000)).is_err());
 	}
 
 	#[test]
