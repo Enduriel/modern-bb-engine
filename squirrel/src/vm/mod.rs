@@ -23,6 +23,8 @@ mod float_format_tests;
 #[cfg(test)]
 mod lookup_cache_tests;
 #[cfg(test)]
+mod start_call_tests;
+#[cfg(test)]
 mod stdlib_parity_tests;
 #[cfg(test)]
 mod thread_tests;
