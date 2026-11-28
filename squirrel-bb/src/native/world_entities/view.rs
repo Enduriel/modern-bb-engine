@@ -168,12 +168,19 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 	};
 	let set_z_offset = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, z: i64| {
+		vm.make_closure(move |vm: &SQVM, z: i64| -> Result<(), String> {
+			// The original's is a 32-bit integer, as its draw keys are: within that
+			// range the keys made from it (the entity's plus it, a label's from it)
+			// can't overflow.
+			if i32::try_from(z).is_err() {
+				return Err(format!("setZOffset: {z} is beyond the 32-bit range of a Z offset"));
+			}
 			if let Some(rec) = m.borrow_mut().record_mut(vm.this_identity())
 				&& std::mem::replace(&mut rec.z_offset, z) != z
 			{
 				crate::native::world_scene_changes::note();
 			}
+			Ok(())
 		})
 	};
 

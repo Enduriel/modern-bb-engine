@@ -113,3 +113,29 @@ fn footprint_flags_are_counted_in_footprint_types() {
 		"#,
 	);
 }
+
+/// A label's draw key is its entity's Z offset less a constant, and an entity's its
+/// position's plus the offset.
+#[test]
+fn a_z_offset_past_32_bits_is_a_script_error() {
+	let engine = engine();
+	run(
+		&engine,
+		r#"
+		local e = ::World.spawnEntity(::Party, ::World.getTileSquare(3, 3).Coords);
+		local huge = 0x7FFFFFFFFFFFFFFF;
+		foreach (z in [huge, -huge - 1, 0x80000000])
+		{
+			local error = ::raises(@() e.setZOffset(z));
+			assert(error != null && error.find("32-bit") != null);
+		}
+		assert(e.getZOffset() == 0);
+		e.setZOffset(-0x80000000);
+		e.addLabel("name");
+		e.setZOffset(0x7FFFFFFF);
+		e.addLabel("other");
+		"#,
+	);
+	// The scene a renderer reads adds the offset to the entity's key.
+	let _ = engine.world_scene();
+}
