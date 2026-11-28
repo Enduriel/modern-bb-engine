@@ -13,6 +13,9 @@ pub use crate::native::tactical::TileTransition as SceneTransition;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TacticalScene {
 	pub camera: SceneCamera,
+	/// The tile under the player's mouse, an index into `tiles`: the original marks it
+	/// with a hex of its own (see `Engine::tactical_scene`).
+	pub hover: Option<usize>,
 	/// The battle's light (`Tactical.getWeather().setAmbientLighting*`).
 	pub light: crate::scene::SceneLight,
 	/// Tree tops are hidden (`Settings.getTempGameplaySettings().HideTrees`, the `T` key;

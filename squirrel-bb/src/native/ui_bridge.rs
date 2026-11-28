@@ -80,6 +80,9 @@ struct BridgeState {
 	/// Whether the cursor is over the UI rather than the game view, as the UI host last
 	/// hit-tested it. With no host the UI covers everything.
 	over_ui: bool,
+	/// Where the host's mouse handling last put the pointer, and whether it was over the
+	/// UI there; not moved by `UI.setCursorPosition`. None until the pointer moves.
+	pointer: Option<((i64, i64), bool)>,
 }
 
 impl BridgeState {
@@ -94,6 +97,7 @@ impl BridgeState {
 			frontend: None,
 			cursor: (0, 0),
 			over_ui: true,
+			pointer: None,
 		}
 	}
 
@@ -366,11 +370,19 @@ impl UiBridge {
 		let mut st = self.state.borrow_mut();
 		st.cursor = (x, y);
 		st.over_ui = over_ui;
+		st.pointer = Some(((x, y), over_ui));
 	}
 
 	/// The cursor's screen position, as last set.
 	pub fn cursor(&self) -> (i64, i64) {
 		self.state.borrow().cursor
+	}
+
+	/// The host's pointer (see [`set_cursor`](Self::set_cursor)): its screen position
+	/// and whether it is over the UI, once it has moved. Scripts setting the cursor's
+	/// position don't move it.
+	pub fn pointer(&self) -> Option<((i64, i64), bool)> {
+		self.state.borrow().pointer
 	}
 
 	/// Send every SQ→JS call to `frontend` from now on (instead of the call log).

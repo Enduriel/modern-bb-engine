@@ -595,6 +595,7 @@ impl TacticalGrid {
 				level: c.level,
 				flipped: c.flipped,
 			},
+			hover: None,
 			entities: Vec::new(),
 			light: Default::default(),
 			clouds: Vec::new(),
@@ -645,6 +646,14 @@ impl TacticalGrid {
 		let masks = g.hex_masks()?;
 		let (q, r) = picking::world_to_tile(&g, &masks, g.camera.level, x, y);
 		g.idx_axial(q, r)
+	}
+
+	/// The tile under screen pixel `(x, y)` as `Tactical.screenToTile` picks it, if it is
+	/// on the map and discovered: the one the original's hover hex marks (`0x518270`).
+	pub(crate) fn hovered(&self, vm: &SQVM, x: i64, y: i64) -> Option<usize> {
+		let (wx, wy) = camera::screen_to_world(&self.grid.borrow().camera, vm, x as f64, y as f64);
+		let tile = self.tile_at(wx, wy)?;
+		self.grid.borrow().tiles[tile].is_discovered.then_some(tile)
 	}
 
 	pub(crate) fn camera_reader(&self) -> impl Fn() -> ((f32, f32), f32) + 'static {

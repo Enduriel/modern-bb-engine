@@ -119,6 +119,11 @@ harness = false
 required-features = ["ui"]
 
 [[test]]
+name = "battle_hover_hex"
+harness = false
+required-features = ["ui"]
+
+[[test]]
 name = "update_notice"
 harness = false
 required-features = ["ui"]

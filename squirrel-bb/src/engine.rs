@@ -521,6 +521,7 @@ impl<S: ScriptSource + 'static> Engine<S> {
 			overlay_icons: self.tactical_highlighter.scene_icons(real, steps),
 			path: self.tactical_navigator.scene_path(),
 			blocked_tiles: self.tactical_highlighter.scene_blocked(),
+			hover: self.tactical_hover(),
 			..self.tactical_grid.scene(real, on, steps)
 		};
 		crate::native::tactical_unveil::mark(
@@ -530,6 +531,20 @@ impl<S: ScriptSource + 'static> Engine<S> {
 		);
 		scene
 	}
+
+	/// The battle tile the original marks as under the mouse (its scene state's frame,
+	/// `0x518270`, disassembled): the one the host's pointer is over, while the window
+	/// has the keyboard and the pointer isn't over the UI, if it is on the map and
+	/// discovered. Moving the cursor from a script (`UI.setCursorPosition`) marks
+	/// nothing, as in the original, which reads the mouse.
+	fn tactical_hover(&self) -> Option<usize> {
+		let ((x, y), over_ui) = self.ui.pointer()?;
+		if over_ui || !self.keys.focused() {
+			return None;
+		}
+		self.tactical_grid.hovered(&self.vm, x, y)
+	}
+
 	/// Let the headless UI client answer what the scripts asked of the UI since the
 	/// last pump (see [`crate::ui_client::UiClient::pump`]).
 	pub fn pump_ui(&self) -> Result<Vec<crate::UiCall>, String> {

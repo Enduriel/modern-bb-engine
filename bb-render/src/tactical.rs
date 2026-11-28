@@ -41,7 +41,8 @@ use crate::world::{
 	brush_quad, frame_quad,
 };
 
-/// A hex's height (they are 160 wide).
+/// A hex's width and height.
+const HEX_W: f32 = 160.0;
 const HEX_H: f32 = 80.0;
 /// A tile top's quad.
 const TILE_W: f32 = 170.0;
@@ -294,6 +295,33 @@ fn draw_tile(b: &mut Builder, scene: &TacticalScene, tile: &SceneTacticalTile) {
 		let rect = [px - TILE_W / 2.0, px + TILE_W / 2.0, bottom, bottom + TILE_H];
 		b.rect(brush, rect, Paint::flat(shade(*color, 1.0), 1.0, HIGHLIGHT_LEVEL));
 	}
+}
+
+/// The hover hex's colour (`createColor("#333333")`, `0x51836c`).
+const HOVER_COLOR: [u8; 4] = [0x33, 0x33, 0x33, 0xff];
+
+/// The original's mark on the tile under the mouse, centred on `[x, y]`: no sprite but
+/// a flat hex of [`HOVER_COLOR`], the tile's 160 × 80, added onto what is drawn there
+/// (`0x55e9f7`, disassembled: the `Simple` program, lit by the battle's light, with
+/// `glBlendFunc(GL_SRC_ALPHA, GL_ONE)`), never blurred. Its two halves meet along the
+/// middle, so no pixel is added twice.
+fn hover_hex(b: &mut Builder, [x, y]: [f32; 2]) {
+	let texture = b.atlases.index_of(crate::labels::WHITE);
+	let (w, h) = (HEX_W / 2.0, HEX_H / 2.0);
+	let half = |outer: f32, inner: f32| Quad {
+		texture,
+		corners: [[x - w / 2.0, inner], [x + w / 2.0, inner], [x + w, outer], [x - w, outer]],
+		uv: [[0.5; 2]; 4],
+		color: HOVER_COLOR,
+		corner_colors: None,
+		overlay: [0; 4],
+		factor: 0.0,
+		saturation: 1.0,
+		flags: crate::sprite::ADDITIVE,
+		level: HIGHLIGHT_LEVEL,
+	};
+	b.quads.push(half(y, y + h));
+	b.quads.push(half(y, y - h));
 }
 
 /// The alpha a faded sprite is drawn with (the original sets its colour's alpha to 60).
@@ -651,6 +679,12 @@ pub fn tactical_quads<'a>(scene: &'a TacticalScene, sprites: &'a SpriteRegistry,
 		let index = (tile.row * scene.width + tile.col) as usize;
 		let fade = Fade::of(scene, tile);
 		draw_dressing(&mut b, tile, on.get(&index).unwrap_or(&nothing), fade, overlay_level);
+	}
+	// The tile under the player's mouse: the original's own layer (its
+	// `HexOverlayTileLayer`), after the tiles' and before the effects' (see `hover_hex`).
+	if let Some(tile) = scene.hover.and_then(|t| scene.tiles.get(t)) {
+		let raised = LEVEL_H * tile.level.min(scene.camera.level.clamp(0, 3)) as f32;
+		hover_hex(&mut b, [tile.pos.0 as f32, tile.pos.1 as f32 + raised]);
 	}
 	// The marks on the tiles map objects stand on (`HighlightBlockedTiles`): sprites in
 	// the effects layer, made at the battle's setup before anything else there (so over
@@ -1256,6 +1290,45 @@ mod tests {
 		scene.camera.level = 2;
 		let names: Vec<&str> = quads_of(&scene).iter().map(name_of).collect();
 		assert_eq!(&names[names.len() - 2..], ["unit", "rock"], "at the camera's level: {names:?}");
+	}
+
+	#[test]
+	fn the_hover_hex_is_added_after_the_map_and_raised_no_higher_than_the_camera() {
+		// The hovered tile is two levels up, the camera at one: the hex sits one up.
+		let mut scene = column(&[0, 2], 1);
+		scene.entities = vec![entity(1, 0, "unit", false, false), entity(2, 0, "rock", true, true)];
+		scene.blocked_tiles = vec![SceneOverlayIcon {
+			brush: "mark".into(),
+			pos: (0.0, 0.0),
+			color: 0xa8ff_ffff,
+			tile: Some(0),
+		}];
+		let hexes = |scene: &TacticalScene| -> Vec<(usize, Quad)> {
+			let quads = quads_of(scene);
+			quads.into_iter().enumerate().filter(|(_, q)| q.flags & crate::sprite::ADDITIVE != 0).collect()
+		};
+		assert!(hexes(&scene).is_empty(), "nothing hovered, no hex");
+
+		scene.hover = Some(1);
+		let names: Vec<&str> = quads_of(&scene).iter().map(name_of).collect();
+		let hex = hexes(&scene);
+		let at = |name: &str| names.iter().position(|&n| n == name).expect(name);
+		assert_eq!(hex.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [at("mark") - 2, at("mark") - 1], "{names:?}");
+		assert!(at("unit") < hex[0].0 && hex[1].0 < at("rock"), "after the map's units, before the effects: {names:?}");
+		// Tile 1's centre is (0, 80), plus a level's 40.
+		let corners: Vec<[[f32; 2]; 4]> = hex.iter().map(|(_, q)| q.corners).collect();
+		assert_eq!(
+			corners,
+			[
+				[[-40.0, 160.0], [40.0, 160.0], [80.0, 120.0], [-80.0, 120.0]],
+				[[-40.0, 80.0], [40.0, 80.0], [80.0, 120.0], [-80.0, 120.0]],
+			]
+		);
+		for (_, q) in &hex {
+			assert_eq!(q.color, HOVER_COLOR);
+			assert_eq!(q.flags, crate::sprite::ADDITIVE, "lit by the battle's light");
+			assert_eq!(q.level, HIGHLIGHT_LEVEL, "never blurred");
+		}
 	}
 
 	#[test]

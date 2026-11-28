@@ -60,6 +60,11 @@ impl KeyQueue {
 		}
 	}
 
+	/// Whether the window has the keyboard (it has until told otherwise).
+	pub fn focused(&self) -> bool {
+		!self.unfocused.get()
+	}
+
 	/// A key went down (`down`) or up; the system's repeats can come in too.
 	pub fn push(&self, key: Key, down: bool, modifier: KeyModifier) {
 		if self.unfocused.get() {
