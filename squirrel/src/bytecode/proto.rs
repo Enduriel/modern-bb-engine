@@ -15,7 +15,8 @@ pub struct RawInstruction {
 
 /// A value the function reads from outside it: a local of an enclosing function
 /// (`kind` 0, `src` its stack position) or an outer of the enclosing function
-/// (`kind` 1, `src` its index).
+/// (`kind` 1, `src` its index). Only `kind`'s low 32 bits mean anything: the VM
+/// writes a 4-byte enum into the 8 bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OuterValue {
 	pub kind: u64,

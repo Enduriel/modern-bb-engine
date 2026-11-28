@@ -4,7 +4,7 @@
 //! function's code goes through the editable model unchanged.
 
 use bb_engine::{DatArchive, transcode_cnut};
-use squirrel::bytecode::{Code, FunctionPath, FunctionProto, decode, encode, list_functions};
+use squirrel::bytecode::{Code, FunctionPath, FunctionProto, decode, encode, list_functions, verify};
 
 /// The install's first archive (in `harness::STEAM_DATA_DIR`).
 fn data_001() -> std::path::PathBuf {
@@ -59,4 +59,53 @@ fn every_vanilla_function_goes_through_the_instruction_model_unchanged() {
 	for (name, bytes) in &scripts {
 		check(name, &decode(bytes).unwrap());
 	}
+}
+
+#[test]
+fn the_verifier_accepts_every_vanilla_function() {
+	let Some(scripts) = vanilla_scripts() else { return };
+	fn check(name: &str, f: &FunctionProto) {
+		if let Err(e) = verify(f) {
+			panic!("{name}: {:?}: {e}", f.name);
+		}
+		f.functions.iter().for_each(|g| check(name, g));
+	}
+	for (name, bytes) in &scripts {
+		check(name, &decode(bytes).unwrap());
+	}
+}
+
+/// What this VM's own compiler makes, which vanilla's 3.0.4 code doesn't show: every
+/// script of the reference mod corpus, compiled, round-trips and verifies.
+#[test]
+fn the_verifier_accepts_every_mod_script_this_compiler_makes() {
+	let corpus = match bb_engine::mod_corpus::reference() {
+		Ok(corpus) => corpus,
+		Err(bb_engine::mod_corpus::CorpusError::Absent(why)) => return bb_engine::harness::skip(why),
+		Err(e) => panic!("{e}"),
+	};
+	let vm = squirrel::SQVM::new(1024);
+	fn check(name: &str, f: &FunctionProto) {
+		if let Err(e) = verify(f) {
+			panic!("{name}: {:?}: {e}", f.name);
+		}
+		let code = Code::decode(f).unwrap();
+		assert!(code.encode().unwrap() == *f, "{name}: {:?} changed", f.name);
+		f.functions.iter().for_each(|g| check(name, g));
+	}
+	let mut scripts = 0;
+	for zip in corpus.mods() {
+		let mut archive = DatArchive::open(zip).unwrap();
+		for name in archive.names().into_iter().filter(|n| n.ends_with(".nut")) {
+			let source = archive.read(&name).unwrap();
+			// A few mod files don't compile in the original either; they aren't code to check.
+			let Ok(closure) = vm.compile(&String::from_utf8_lossy(&source), &name) else { continue };
+			let bytes = closure.write_closure(&vm).unwrap();
+			let root = decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert!(encode(&root) == bytes, "{name}: re-encoded differently");
+			check(&name, &root);
+			scripts += 1;
+		}
+	}
+	assert!(scripts > 500, "only {scripts} mod scripts compiled");
 }

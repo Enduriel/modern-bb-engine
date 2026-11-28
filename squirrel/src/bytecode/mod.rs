@@ -14,6 +14,7 @@
 //! - [`op`], [`operands`]: the opcodes, and what each instruction's operands mean.
 //! - [`code`]: a function's instructions as an editable list, jumps as references.
 //! - [`disasm`]: code as text.
+//! - [`verify`]: checking code before the VM runs it.
 
 pub mod code;
 pub mod constant;
@@ -23,6 +24,7 @@ pub mod operands;
 pub mod path;
 pub mod proto;
 mod stream;
+pub mod verify;
 #[cfg(test)]
 mod tests;
 
@@ -32,3 +34,4 @@ pub use op::Op;
 pub use path::{FunctionEntry, FunctionPath, PathError, Segment, list_functions};
 pub use proto::{FunctionProto, LineInfo, LocalVarInfo, OuterValue, RawInstruction};
 pub use stream::{DecodeError, decode, encode};
+pub use verify::{VerifyError, verify};

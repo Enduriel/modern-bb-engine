@@ -528,6 +528,17 @@ impl<A: SqValue, B: SqValue, C: SqValue, D: SqValue> CallArgs for (A, B, C, D) {
 	}
 }
 
+/// Any number of arguments of one type.
+impl<T: SqValue> CallArgs for Vec<T> {
+	fn push_all(self, vm: &SQVM) -> i64 {
+		let n = self.len() as i64;
+		for value in self {
+			value.push_value(vm);
+		}
+		n
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::cell::RefCell;

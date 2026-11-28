@@ -1,5 +1,6 @@
 use super::*;
 use super::code::Code;
+use super::verify::{VerifyError, verify};
 use crate::SQVM;
 
 /// `source` compiled by the VM, as the stream `write_closure` gives.
@@ -237,4 +238,176 @@ fn disassembly_names_operands() {
 	assert!(text.starts_with("function create(this): "), "{text}");
 	assert!(text.contains("lit") && text.contains("(0.25)"), "{text}");
 	assert!(text.contains("Return"), "{text}");
+}
+
+/// The top-level code of `source`, decoded.
+fn main_of(source: &str) -> FunctionProto {
+	let vm = SQVM::new(1024);
+	decode(&compiled(&vm, source)).unwrap()
+}
+
+/// `main` with `edit` applied to its code, then verified.
+fn verify_edited(source: &str, edit: impl FnOnce(&mut Code)) -> Result<(), VerifyError> {
+	let mut code = Code::decode(&main_of(source)).unwrap();
+	edit(&mut code);
+	verify(&code.encode().unwrap())
+}
+
+const RICH: &str = r#"
+	local t = { a = 1, b = [1, 2.5, "x"] };
+	local n = 0;
+	foreach (k, v in t) { n++; }
+	try { throw "x"; } catch (e) { n += 1; }
+	function gen() { yield 1; yield 2; }
+	foreach (x in gen()) { n += x; }
+	local f = function (_a, _b = 2) { return _a * _b; };
+	class C { x = 1; function get() { return this.x; } }
+	return n + f(3) + C().get();
+"#;
+
+#[test]
+fn the_verifier_accepts_what_the_compiler_makes() {
+	let main = main_of(RICH);
+	for f in all_functions(&main) {
+		verify(f).unwrap_or_else(|e| panic!("{:?}: {e}", f.name));
+	}
+}
+
+/// The first instruction with `op` in `code`.
+fn first(code: &Code, op: Op) -> usize {
+	(0..code.len()).find(|&i| code.get(i).unwrap().op == op).unwrap_or_else(|| panic!("no {op:?}"))
+}
+
+#[test]
+fn the_verifier_rejects_operands_outside_the_function() {
+	let reject = |edit: &dyn Fn(&mut Code), why: &str| {
+		let err = verify_edited(RICH, edit).expect_err(why);
+		assert!(err.message.contains(why), "{why}: {err}");
+	};
+	reject(&|c| { let i = first(c, Op::Add); let ss = c.stack_size as u8; c.get_mut(i).unwrap().arg0 = ss; }, "a register outside");
+	reject(&|c| { let i = first(c, Op::Load); c.get_mut(i).unwrap().arg1 = 10_000; }, "a literal outside");
+	reject(&|c| { let i = first(c, Op::Closure); c.get_mut(i).unwrap().arg1 = 99; }, "a nested function outside");
+	reject(&|c| { let i = first(c, Op::Call); c.get_mut(i).unwrap().arg3 = 200; }, "its arguments");
+	reject(&|c| { let i = first(c, Op::Call); c.get_mut(i).unwrap().arg3 = 0; }, "no arguments");
+	reject(&|c| { let i = first(c, Op::LoadInt); c.insert_after(i, vec![Instr::new(Op::LoadNulls, 0, 300, 0, 0)]).unwrap(); }, "the registers it clears");
+	reject(&|c| { let i = first(c, Op::LoadInt); c.insert_after(i, vec![Instr::new(Op::LoadFloat, 1, 0, 0, 0)]).unwrap(); }, "LoadFloat");
+	reject(&|c| { let i = first(c, Op::LoadInt); c.insert_after(i, vec![Instr::new(Op::Cmp, 1, 1, 1, 1)]).unwrap(); }, "doesn't handle");
+	reject(&|c| { let i = first(c, Op::LoadInt); c.insert_after(i, vec![Instr::new(Op::GetOuter, 1, 0, 0, 0)]).unwrap(); }, "an outer value outside");
+	reject(&|c| c.stack_size = 1, "can't hold");
+}
+
+#[test]
+fn the_verifier_rejects_bad_control_flow() {
+	// Running off the end (the implicit `return` at the end removed).
+	let err = verify_edited("local a = 1; a++;", |c| {
+		let last = c.len() - 1;
+		c.remove(last).unwrap();
+	})
+	.expect_err("falls off the end");
+	assert!(err.message.contains("past the function's last instruction"), "{err}");
+	// A trap never popped before a return.
+	let err = verify_edited(RICH, |c| {
+		c.insert_before(0, vec![Instr::new(Op::PushTrap, 0, 0, 0, 0)]).unwrap();
+		let target = c.id(1);
+		c.get_mut(0).unwrap().jump = target;
+	})
+	.expect_err("unbalanced");
+	assert!(err.message.contains("trap"), "{err}");
+	// More pops than pushes.
+	let err = verify_edited(RICH, |c| c.insert_before(0, vec![Instr::new(Op::PopTrap, 1, 0, 0, 0)]).map(|_| ()).unwrap()).expect_err("over-pop");
+	assert!(err.message.contains("pops 1 trap(s) with 0 pushed"), "{err}");
+}
+
+#[test]
+fn a_raw_jump_outside_the_function_is_rejected() {
+	let mut main = main_of(RICH);
+	let i = main.instructions.iter().position(|r| r.op == Op::Jmp as u8).unwrap();
+	main.instructions[i].arg1 = 10_000;
+	assert!(verify(&main).unwrap_err().message.contains("outside the function"));
+}
+
+#[test]
+fn nested_functions_must_read_inside_the_frame() {
+	let mut main = main_of(RICH);
+	let f = main.functions.iter().position(|f| !f.default_params.is_empty()).unwrap();
+	main.functions[f].default_params[0] = main.stack_size;
+	assert!(verify(&main).unwrap_err().message.contains("default parameter"));
+}
+
+#[test]
+fn the_verifier_rejects_yield_outside_a_generator_and_huge_reservations() {
+	let err = verify_edited("local a = 1;", |c| c.insert_before(0, vec![Instr::new(Op::Yield, 0xFF, 0xFF, 0, 0)]).map(|_| ()).unwrap()).unwrap_err();
+	assert!(err.message.contains("isn't a generator"), "{err}");
+	let err = verify_edited("local a = [];", |c| {
+		let i = first(c, Op::NewObj);
+		c.get_mut(i).unwrap().arg1 = -1;
+	})
+	.unwrap_err();
+	assert!(err.message.contains("NewObj reserving -1"), "{err}");
+}
+
+/// What running `main` (as it is after `edit`) raises, without the verifier.
+fn run_unverified(source: &str, edit: impl FnOnce(&mut Code)) -> Result<(), String> {
+	let mut vm = SQVM::new(1024);
+	vm.set_print_handler(|_| {});
+	let mut code = Code::decode(&decode(&compiled(&vm, source)).unwrap()).unwrap();
+	edit(&mut code);
+	vm.load_closure(&encode(&code.encode().unwrap())).unwrap().call(&vm, ())
+}
+
+#[test]
+fn the_vm_checks_the_types_append_and_post_foreach_assume() {
+	// The VM itself, not the verifier: these need a value's type to catch.
+	let err = run_unverified("local t = {}; local a = [1];", |c| {
+		let append = first(c, Op::AppendArray);
+		let table = c.get(first(c, Op::NewObj)).unwrap().arg0;
+		c.get_mut(append).unwrap().arg0 = table;
+	})
+	.unwrap_err();
+	assert!(err.contains("append to a table, not an array"), "{err}");
+	let err = run_unverified("local x = 1; local y = 2;", |c| {
+		let i = first(c, Op::LoadInt);
+		let x = c.get(i).unwrap().arg0;
+		let next = c.id(i + 2).unwrap();
+		c.insert_after(i, vec![Instr { jump: Some(next), ..Instr::new(Op::PostForeach, x, 0, 0, 0) }]).unwrap();
+	})
+	.unwrap_err();
+	assert!(err.contains("where a generator was"), "{err}");
+	let err = run_unverified("local x = 1;", |c| c.insert_before(0, vec![Instr::new(Op::Yield, 0xFF, 0xFF, 0, 0)]).map(|_| ()).unwrap()).unwrap_err();
+	assert!(err.contains("outside a generator"), "{err}");
+}
+
+#[test]
+fn a_closure_with_outer_values_writes_whole_kinds() {
+	// The VM used to write a 4-byte enum as 8 bytes, the rest whatever was in memory.
+	let main = main_of("local a = 1; local f = function () { return a; };");
+	assert!(all_functions(&main).iter().flat_map(|f| &f.outer_values).all(|o| o.kind <= 1));
+}
+
+#[test]
+fn the_verifier_never_panics_on_mutants() {
+	let main = main_of(RICH);
+	let functions = all_functions(&main);
+	let mut state = 0x1234_5678_u64;
+	let mut next = move || {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		state
+	};
+	for _ in 0..20_000 {
+		let mut f = functions[(next() % functions.len() as u64) as usize].clone();
+		let n = f.instructions.len() as u64;
+		let i = (next() % n) as usize;
+		let v = next();
+		match v % 6 {
+			0 => f.instructions[i].op = (v >> 8) as u8 % 0x40,
+			1 => f.instructions[i].arg0 = (v >> 8) as u8,
+			2 => f.instructions[i].arg1 = (v >> 8) as i32 % 300,
+			3 => f.instructions[i].arg2 = (v >> 8) as u8,
+			4 => f.instructions[i].arg3 = (v >> 8) as u8,
+			_ => f.stack_size = (v >> 8) as i64 % 300 - 20,
+		}
+		let _ = verify(&f);
+	}
 }
