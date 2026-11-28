@@ -204,6 +204,10 @@ impl SavePart for EntitiesPart {
 				let mut rd = cx.reader.borrow_mut();
 				(rd.str()?, rd.i64()?, rd.i64()?, rd.i64()?, Flags::read(&mut rd)?)
 			};
+			// The tile's square row is `r + q / 2`: a damaged save's may be past any integer.
+			if r.checked_add(q / 2).is_none() {
+				return Err(format!("save: {path}'s tile ({q}, {r}) is on no map"));
+			}
 			let (entity, idx) = create_entity(&self.0, vm, &path, id, q, r)?;
 			let scene = super::scene_of(&self.0);
 			apply(&self.0, idx, &flags);

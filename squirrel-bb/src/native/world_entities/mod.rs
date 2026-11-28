@@ -404,11 +404,11 @@ fn create_entity(
 			identities: Vec::new(),
 			q,
 			r,
-			pos: world_layout::tile_pos(q, r + q / 2),
+			pos: world_layout::tile_pos(q, world_layout::square_row(q, r)),
 			// The original's constructor defaults.
 			rendered_top: true,
 			in_details: false,
-			key: draw_key::spawned(world_layout::tile_pos(q, r + q / 2).1),
+			key: draw_key::spawned(world_layout::tile_pos(q, world_layout::square_row(q, r)).1),
 			visibility: 1.0,
 			visible: true,
 			discovered: false,

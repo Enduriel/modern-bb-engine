@@ -70,6 +70,23 @@ struct TileData {
 /// (decorations) are visual and not kept.
 struct GridPart(Rc<RefCell<GridState>>);
 
+/// The least a tile takes in this engine's own save: seven integers, a float, four flags
+/// and its brush's name (a length, and no bytes for an empty one).
+const OWN_TILE_BYTES: usize = 7 * 8 + 8 + 4 + 4;
+
+/// How many tiles a `w` x `h` map of this engine's own save has, as the original's
+/// [`Grid::tile_count`](super::save::original::scene::Grid::tile_count) has it (neither
+/// negative, both zero or neither), or `None` for a size that isn't one or more tiles
+/// than the `left` bytes of the save could hold: a damaged or hostile file's word is
+/// never what memory is reserved by.
+fn own_tile_count(w: i64, h: i64, left: usize) -> Option<usize> {
+	let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
+	if (w == 0) != (h == 0) {
+		return None;
+	}
+	w.checked_mul(h).filter(|&count| count <= left / OWN_TILE_BYTES)
+}
+
 impl super::save::SavePart for GridPart {
 	fn save(&self, cx: &super::save::SaveCx) -> Result<(), String> {
 		let g = self.0.borrow();
@@ -105,8 +122,9 @@ impl super::save::SavePart for GridPart {
 		g.redrawn();
 		// The old tiles are gone whatever happens next; the size goes with the new ones.
 		g.epoch.advance();
-		let mut tiles = Vec::with_capacity((w.max(0) * h.max(0)) as usize);
-		for i in 0..(w * h).max(0) {
+		let count = own_tile_count(w, h, r.rest().len()).ok_or_else(|| format!("the saved map's size ({w} x {h}) isn't one its data holds"))?;
+		let mut tiles = Vec::new();
+		for i in 0..count as i64 {
 			let mut t = TileData::new(i as usize, i % w, i / w);
 			t.type_ = r.i64()?;
 			t.tactical_type = r.i64()?;

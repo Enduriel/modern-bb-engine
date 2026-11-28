@@ -116,6 +116,58 @@ fn nested_layers_save(label: &str, depth: usize) -> Vec<u8> {
 	container(label, &body)
 }
 
+/// A string in this engine's own format: a `u32` length and its bytes.
+fn own_str(out: &mut Vec<u8>, text: &str) {
+	out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+	out.extend_from_slice(text.as_bytes());
+}
+
+/// A file of this engine's own format (version 7, no metadata) around `body`.
+fn own_container(label: &str, body: &[u8]) -> Vec<u8> {
+	let mut out = b"BBMESAVE".to_vec();
+	out.extend_from_slice(&7u32.to_le_bytes());
+	out.extend_from_slice(&65i64.to_le_bytes());
+	own_str(&mut out, label);
+	own_str(&mut out, label);
+	out.extend_from_slice(&1_760_000_000i64.to_le_bytes());
+	out.extend_from_slice(&1_760_000_000i64.to_le_bytes());
+	out.extend_from_slice(&0u32.to_le_bytes());
+	out.extend_from_slice(body);
+	out
+}
+
+/// An own-format body up to the world entities: the world clock, the virtual time,
+/// a `width` x `height` map (with `tiles`, each with no brush, as its data), an empty
+/// fog of war and no region names.
+fn own_map(width: i64, height: i64, tiles: usize) -> Vec<u8> {
+	let mut body = Vec::new();
+	body.extend_from_slice(&0f32.to_le_bytes());
+	body.push(0);
+	body.extend_from_slice(&0f32.to_le_bytes());
+	body.extend_from_slice(&1f32.to_le_bytes());
+	body.push(0);
+	body.extend_from_slice(&0f64.to_le_bytes());
+	body.extend_from_slice(&0i64.to_le_bytes());
+	body.extend_from_slice(&width.to_le_bytes());
+	body.extend_from_slice(&height.to_le_bytes());
+	body.extend(std::iter::repeat_n(0u8, tiles * (7 * 8 + 8 + 4 + 4)));
+	body.extend_from_slice(&[0; 4 + 4 + 4 + 4]);
+	body
+}
+
+/// An own-format save with no map and one world entity, on tile (`q`, `r`).
+fn own_entity_save(label: &str, q: i64, r: i64) -> Vec<u8> {
+	let mut body = own_map(0, 0, 0);
+	body.extend_from_slice(&1u32.to_le_bytes());
+	own_str(&mut body, "scripts/entity/world/location");
+	for v in [1, q, r] {
+		body.extend_from_slice(&v.to_le_bytes());
+	}
+	// Its native state: position, faction, visibility, z offset, six flags.
+	body.extend_from_slice(&[0; 16 + 8 + 4 + 8 + 6]);
+	own_container(label, &body)
+}
+
 #[test]
 fn a_damaged_save_fails_its_load_and_the_game_goes_on() {
 	if !Path::new(harness::STEAM_DATA_DIR).exists() {
@@ -130,7 +182,7 @@ fn a_damaged_save_fails_its_load_and_the_game_goes_on() {
 	engine.saves().set_directory(folder.0.clone());
 	harness::boot_menu(&engine).expect("boot the menu");
 
-	let saves: [(&str, Vec<u8>, &str); 6] = [
+	let saves: [(&str, Vec<u8>, &str); 11] = [
 		("bb_probe_negative_map", grid_save("bb_probe_negative_map", -1, -1), "map"),
 		("bb_probe_wrapping_map", grid_save("bb_probe_wrapping_map", 65536, 65536), "map"),
 		("bb_probe_no_tiles", grid_save("bb_probe_no_tiles", 140, 170), "map"),
@@ -138,6 +190,12 @@ fn a_damaged_save_fails_its_load_and_the_game_goes_on() {
 		("bb_probe_children", nested_children_save("bb_probe_children", 200_000), "nested"),
 		("bb_probe_layers", nested_layers_save("bb_probe_layers", 200_000), "nested"),
 		("bb_probe_cut_short", grid_save("bb_probe_cut_short", 0, 0)[..60].to_vec(), "ends early"),
+		// This engine's own format: a size whose tiles no memory holds, or the file doesn't.
+		("bb_probe_own_huge_map", own_container("bb_probe_own_huge_map", &own_map(1 << 31, 1 << 31, 0)), "map's size"),
+		("bb_probe_own_wrapping_map", own_container("bb_probe_own_wrapping_map", &own_map(1 << 32, 1 << 32, 0)), "map's size"),
+		("bb_probe_own_negative_map", own_container("bb_probe_own_negative_map", &own_map(-1, 5, 0)), "map's size"),
+		("bb_probe_own_short_map", own_container("bb_probe_own_short_map", &own_map(4, 4, 15)), "map's size"),
+		("bb_probe_own_far_entity", own_entity_save("bb_probe_own_far_entity", i64::MAX, i64::MAX), "on no map"),
 	];
 	for (name, bytes, expected) in saves {
 		std::fs::write(folder.0.join(format!("{name}.sav")), bytes).expect("write the save");
