@@ -644,8 +644,14 @@ impl WorldGrid {
 				let (cq, cr) = world_layout::world_to_tile(px, py, w, h);
 				let row = cr + cq / 2;
 				let rt = (radius.0 as f32) / 100.0;
-				let ri = rt as i64;
-				let half = (f64::from(rt) * 0.5) as i64;
+				// In tiles, no radius reaches farther than the map does: two of its tiles
+				// are under 2 * (w + h) apart (|dq| < w, |dr| < h + w / 2), so a larger
+				// radius covers the same tiles, and one under -4 none, as -4 does (the
+				// walk below adds 3). Kept within that, the sums below can't overflow
+				// for a radius a script got from a division by zero.
+				let reach = 2 * (w + h);
+				let ri = (rt as i64).clamp(-4, reach);
+				let half = ((f64::from(rt) * 0.5) as i64).clamp(-4, reach);
 				for x in (cq - half - 3).max(0)..(cq + half + 4).min(w) {
 					for y in (row - ri - 3).max(0)..(row + ri + 3).min(h) {
 						let (q, r) = (x, y - x / 2);

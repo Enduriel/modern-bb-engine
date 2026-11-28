@@ -166,3 +166,17 @@ fn tile_lookups_far_off_the_map_find_no_tile() {
 		"#,
 	);
 }
+
+/// The tiles within a radius are those of the map within it, however large it is.
+#[test]
+fn uncovering_the_fog_within_any_radius_stays_on_the_map() {
+	let engine = engine();
+	run(
+		&engine,
+		r#"
+		foreach (radius in [::Inf, 1e30, -::Inf, -1e30])
+			::World.uncoverFogOfWar(createVec(700.0, 500.0), radius);
+		assert(::World.getTileSquare(7, 7).IsDiscovered);
+		"#,
+	);
+}
