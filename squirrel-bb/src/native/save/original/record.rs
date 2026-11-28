@@ -22,6 +22,21 @@ pub(crate) fn type_id(name: &str) -> u64 {
 pub(crate) const SAVED: u32 = 0x401;
 /// The entity's children are saved.
 const SAVES_CHILDREN: u32 = 0x800;
+/// How deep a save may nest an entity's children, or a terrain layer's layers.
+///
+/// The layout gives every level a count (a `u8`) and nothing a depth, so the file's
+/// length is its only limit: 41 bytes a level, 170,000 levels in a save of the usual
+/// 7 MB. The readers call themselves for each level, as the original's do (`0x542350`),
+/// so what can be read is what the stack takes, and a file made to nest without end
+/// overflowed it.
+///
+/// No save needs depth: the world's entities have no children and its terrain layer no
+/// layers in any save the original wrote (the kept fixtures and 126 saves of a modded
+/// install: none has a level), this engine writes none, and scripts have no way to
+/// give an entity a child or a layer a layer, so a mod's save has none either. 32 is
+/// far past that and far below what a stack takes: reading 32 levels uses under
+/// 128 KB (`children_nest_to_the_limit_on_a_small_stack`).
+pub(crate) const MAX_NESTING: usize = 32;
 
 /// What every entity's record starts with.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +58,12 @@ pub(crate) struct Head {
 
 impl Head {
 	pub fn read(r: &mut SaveReader) -> Result<Self, String> {
+		Self::read_at(r, 0)
+	}
+
+	/// The record of an entity `depth` parents down from the one a layer (or a roster)
+	/// lists.
+	fn read_at(r: &mut SaveReader, depth: usize) -> Result<Self, String> {
 		let mut head = Head {
 			id: r.u32()?,
 			pos: wire::vec2(r)?,
@@ -53,8 +74,12 @@ impl Head {
 			u34: r.u32()?,
 			children: Vec::new(),
 		};
-		for _ in 0..r.u8()? {
-			head.children.push(SceneEntity::read(r)?);
+		let children = r.u8()?;
+		if children > 0 && depth >= MAX_NESTING {
+			return Err(format!("a scene entity's children are nested more than {MAX_NESTING} deep"));
+		}
+		for _ in 0..children {
+			head.children.push(SceneEntity::read_at(r, depth + 1)?);
 		}
 		Ok(head)
 	}
@@ -263,8 +288,12 @@ pub(crate) struct SceneEntity {
 
 impl SceneEntity {
 	pub fn read(r: &mut SaveReader) -> Result<Self, String> {
+		Self::read_at(r, 0)
+	}
+
+	fn read_at(r: &mut SaveReader, depth: usize) -> Result<Self, String> {
 		let type_ = r.i64()? as u64;
-		let head = Head::read(r)?;
+		let head = Head::read_at(r, depth)?;
 		let body = Body::read(type_, r)?;
 		Ok(SceneEntity { type_, head, body })
 	}
@@ -276,5 +305,79 @@ impl SceneEntity {
 		}
 		self.head.write(w);
 		self.body.write(w);
+	}
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+	use super::super::super::stream::StrLen;
+	use super::*;
+
+	/// An entity of a class that saves nothing of its own, with `children` child records
+	/// to follow.
+	fn entity_start(w: &mut SaveWriter, children: u8) {
+		w.i64(type_id("Lines") as i64);
+		w.u32(7);
+		wire::write_vec2(w, (0.0, 0.0));
+		w.u32(0);
+		w.u32(0);
+		w.f32(0.0);
+		w.u32(SAVED | SAVES_CHILDREN);
+		w.u32(0);
+		w.u8(children);
+	}
+
+	/// An entity record nested `depth` children deep (0: an entity with no children).
+	pub(crate) fn nested_entity(depth: usize) -> Vec<u8> {
+		let mut w = SaveWriter {
+			strings: StrLen::U16,
+			..SaveWriter::default()
+		};
+		for _ in 0..depth {
+			entity_start(&mut w, 1);
+		}
+		entity_start(&mut w, 0);
+		w.buf
+	}
+
+	fn read(bytes: Vec<u8>) -> Result<SceneEntity, String> {
+		SceneEntity::read(&mut SaveReader::with(bytes, StrLen::U16))
+	}
+
+	fn depth_of(e: &SceneEntity) -> usize {
+		e.head.children.first().map_or(0, |c| 1 + depth_of(c))
+	}
+
+	#[test]
+	fn an_entitys_children_read_and_write_back() {
+		let bytes = nested_entity(3);
+		let entity = read(bytes.clone()).unwrap();
+		assert_eq!(depth_of(&entity), 3);
+		let mut w = SaveWriter {
+			strings: StrLen::U16,
+			..SaveWriter::default()
+		};
+		entity.write(&mut w);
+		assert_eq!(w.buf, bytes);
+	}
+
+	/// Children nest as deep as [`MAX_NESTING`] and no deeper, and reading that deep takes
+	/// little of a thread's stack (a tenth of the 1 MB a Windows main thread has).
+	#[test]
+	fn children_nest_to_the_limit_on_a_small_stack() {
+		let read_deepest = || {
+			assert_eq!(depth_of(&read(nested_entity(MAX_NESTING)).unwrap()), MAX_NESTING);
+			let e = read(nested_entity(MAX_NESTING + 1)).unwrap_err();
+			assert!(e.contains("nested"), "{e}");
+		};
+		std::thread::Builder::new().stack_size(128 * 1024).spawn(read_deepest).unwrap().join().unwrap();
+	}
+
+	/// A file of 8 MB holds 200,000 levels at 41 bytes each: read recursively without a
+	/// limit, they overflowed the stack and killed the process.
+	#[test]
+	fn children_nested_without_end_fail_the_read() {
+		let e = read(nested_entity(200_000)).unwrap_err();
+		assert!(e.contains("nested"), "{e}");
 	}
 }

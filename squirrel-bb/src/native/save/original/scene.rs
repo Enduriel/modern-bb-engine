@@ -6,7 +6,7 @@
 //! `x * height + y`.
 
 use super::super::stream::{SaveReader, SaveWriter};
-use super::record::{SceneEntity, type_id};
+use super::record::{MAX_NESTING, SceneEntity, type_id};
 use super::wire;
 
 const MAGIC: u32 = 0xb00b_b00b;
@@ -178,7 +178,8 @@ const LAYER_SAVED: u32 = 4;
 const LAYER_CONTENT: u32 = 8;
 
 impl Layer {
-	fn read_body(&mut self, r: &mut SaveReader, tiles: usize) -> Result<(), String> {
+	/// The layer's saved part. `depth`: how many terrain layers it is nested in.
+	fn read_body(&mut self, r: &mut SaveReader, tiles: usize, depth: usize) -> Result<(), String> {
 		if self.flags & LAYER_SAVED == 0 {
 			return Ok(());
 		}
@@ -197,7 +198,11 @@ impl Layer {
 			if self.flags & LAYER_CONTENT != 0 {
 				let drawn = (0..tiles).map(|_| DrawableTile::read(r)).collect::<Result<Vec<_>, _>>()?;
 				let mut nested = Vec::new();
-				for _ in 0..r.u8()? {
+				let layers = r.u8()?;
+				if layers > 0 && depth >= MAX_NESTING {
+					return Err(format!("a terrain layer's layers are nested more than {MAX_NESTING} deep"));
+				}
+				for _ in 0..layers {
 					let mut l = Layer {
 						u2c: None,
 						name: Vec::new(),
@@ -205,7 +210,7 @@ impl Layer {
 						flags: r.u32()?,
 						body: None,
 					};
-					l.read_body(r, tiles)?;
+					l.read_body(r, tiles, depth + 1)?;
 					nested.push(l);
 				}
 				layer.tiles = Some((drawn, nested));
@@ -344,7 +349,7 @@ impl Scene {
 				flags: r.u32()?,
 				body: None,
 			};
-			l.read_body(r, tiles)?;
+			l.read_body(r, tiles, 0)?;
 			s.layers.push(l);
 		}
 		if r.u32()? != 0 {
@@ -442,6 +447,64 @@ mod tests {
 			let e = read(scene_bytes(width, height, 0)).expect_err(&format!("{width} x {height}"));
 			assert!(e.contains("map"), "{width} x {height}: {e}");
 		}
+	}
+
+	/// A scene with no map and one terrain layer, nested `depth` layers deep.
+	fn nested_layers(depth: usize) -> Vec<u8> {
+		let mut w = SaveWriter {
+			strings: StrLen::U16,
+			..SaveWriter::default()
+		};
+		w.buf = scene_bytes(0, 0, 0);
+		// Up to the layers: the bytes without the layer count and the scene's end.
+		w.buf.truncate(w.buf.len() - 5);
+		w.u8(1);
+		w.u32(0);
+		w.bytes(b"tiles");
+		for level in 0..=depth {
+			w.i64(type_id("HexTileLayer") as i64);
+			w.u32(LAYER_SAVED | LAYER_CONTENT);
+			// The hex metrics, two unnamed fields, no mask; no tiles; the layers in it.
+			w.buf.extend_from_slice(&[0; 24 + 8]);
+			w.bytes(b"");
+			w.u8(u8::from(level < depth));
+		}
+		w.u32(0);
+		w.buf
+	}
+
+	fn layer_depth(l: &Layer) -> usize {
+		match &l.body {
+			Some(LayerBody::Tiles(HexTileLayer { tiles: Some((_, nested)), .. })) => nested.first().map_or(0, |l| 1 + layer_depth(l)),
+			_ => 0,
+		}
+	}
+
+	#[test]
+	fn nested_layers_read_and_write_back() {
+		let bytes = nested_layers(2);
+		let scene = read(bytes.clone()).unwrap();
+		assert_eq!(layer_depth(&scene.layers[0]), 2);
+		let mut w = SaveWriter {
+			strings: StrLen::U16,
+			..SaveWriter::default()
+		};
+		scene.write(&mut w);
+		assert_eq!(w.buf, bytes);
+	}
+
+	/// Layers nest as deep as [`MAX_NESTING`] and no deeper (200,000 levels, 9 MB, once
+	/// overflowed the stack), and reading that deep takes little of a thread's stack.
+	#[test]
+	fn layers_nest_to_the_limit_on_a_small_stack() {
+		let read_deepest = || {
+			assert_eq!(layer_depth(&read(nested_layers(MAX_NESTING)).unwrap().layers[0]), MAX_NESTING);
+			for depth in [MAX_NESTING + 1, 200_000] {
+				let e = read(nested_layers(depth)).unwrap_err();
+				assert!(e.contains("nested"), "{e}");
+			}
+		};
+		std::thread::Builder::new().stack_size(128 * 1024).spawn(read_deepest).unwrap().join().unwrap();
 	}
 
 	/// A size the file has no tiles for fails before anything is read for it.
