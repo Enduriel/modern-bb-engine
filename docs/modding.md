@@ -420,7 +420,9 @@ Code inserted in front of an instruction that jumps land on is skipped by those 
 pass `takeJumps` (or call `retarget`) when the jumps should run it. Code inserted in
 front of an instruction reports its source line; code inserted after one, that one's.
 
-`_code`'s methods:
+`_code`'s methods (an argument written `name = default` may be left out or given as
+`null`; every argument's type is checked, as for all natives, see "Natives check their
+arguments' types" below):
 
 | Method | Does |
 | --- | --- |
@@ -431,7 +433,7 @@ front of an instruction reports its source line; code inserted after one, that o
 | `has(op, filter = null)` | Whether any instruction matches. Doesn't throw |
 | `callInfo(i)` | The call at `i` (see "Calls") |
 | `lastWriteOf(register, before)` | The number of the instruction that last writes `register` (a number or a local's name) before instruction `before` runs, or `null` (see "Calls") |
-| `insertBefore(i, instructions)`, `insertAfter(i, instructions)` | Insert one instruction table or an array of them; returns where the first went |
+| `insertBefore(i, instructions)`, `insertAfter(i, instructions)` | Insert an array of instruction tables; returns where the first went |
 | `remove(i, count = 1)` | Remove instructions. Jumps to a removed one go to the one after it |
 | `retarget(from, to)` | Send the jumps to instruction `from` to `to` instead |
 | `matcher()` | A matcher over this code (below) |
