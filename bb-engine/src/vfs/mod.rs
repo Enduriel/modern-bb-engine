@@ -52,6 +52,17 @@ const DEFLATE_MAX_RATIO: u64 = 1032;
 /// such cap: it takes no memory.
 const ENTRY_MAX: u64 = 256 << 20;
 
+/// Where the `zip` crate has the entry our index lists as `name`, with its local header
+/// at `header`. The crate keys its entries by their names as the archive writes them,
+/// where ours reads a backslash as a slash (and keeps the later entry of names that
+/// then read the same), so the entry is found by its header among those whose name
+/// reads as `name`.
+fn stored_index(whole: &mut ZipArchive<SharedFile>, name: &str, header: u64) -> Option<usize> {
+	let reads_as_name = |stored: &str| stored.len() == name.len() && stored.bytes().zip(name.bytes()).all(|(s, n)| s == n || (s == b'\\' && n == b'/'));
+	let named: Vec<usize> = whole.file_names().enumerate().filter(|(_, stored)| reads_as_name(stored)).map(|(i, _)| i).collect();
+	named.into_iter().find(|&i| whole.by_index_raw(i).is_ok_and(|e| e.header_start() == header))
+}
+
 /// A single opened `.dat` (ZIP) archive.
 pub struct DatArchive {
 	index: Arc<Index>,
@@ -117,7 +128,9 @@ impl DatArchive {
 			if self.whole.is_none() {
 				self.whole = Some(ZipArchive::new(self.file.clone()).ok()?);
 			}
-			self.whole.as_mut()?.by_name(name).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
+			let whole = self.whole.as_mut()?;
+			let at = stored_index(whole, name, entry.header)?;
+			whole.by_index(at).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
 		} else {
 			// The `zip` crate reads the entry from its local header: its compression, its CRC.
 			let mut file = self.file.clone();

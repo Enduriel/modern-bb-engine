@@ -61,3 +61,24 @@ fn an_entry_holding_more_than_any_game_file_doesnt_read() {
 	assert!(archive.stream("music/zeros.ogg").is_some());
 	raw_zip::remove(&path);
 }
+
+#[test]
+fn a_stream_written_entry_named_with_backslashes_reads() {
+	let path = raw_zip::write("stream-backslashes", b"", &[
+		RawEntry::stored("scripts\\!mods_preload\\x.nut", b"stored").sized_after(),
+		RawEntry::deflated("ui\\mods\\a.css", b"deflated").sized_after(),
+		RawEntry::stored("a/b.txt", b"first").sized_after(),
+		RawEntry::stored("a\\b.txt", b"second").sized_after(),
+		RawEntry::stored("c/d.txt", b"first").sized_after(),
+		RawEntry::stored("c\\d.txt", b"second").sized_after(),
+		RawEntry::stored("c/d.txt", b"third").sized_after(),
+	]);
+	let mut archive = DatArchive::open(&path).unwrap();
+	assert_eq!(archive.names(), ["scripts/!mods_preload/x.nut", "ui/mods/a.css", "a/b.txt", "c/d.txt"]);
+	assert_eq!(archive.read("scripts/!mods_preload/x.nut").as_deref(), Some(&b"stored"[..]));
+	assert_eq!(archive.read("ui/mods/a.css").as_deref(), Some(&b"deflated"[..]));
+	// The directory's later entry of a name is the one listed (its CRC, its size): the one read.
+	assert_eq!(archive.read("a/b.txt").as_deref(), Some(&b"second"[..]));
+	assert_eq!(archive.read("c/d.txt").as_deref(), Some(&b"third"[..]));
+	raw_zip::remove(&path);
+}
