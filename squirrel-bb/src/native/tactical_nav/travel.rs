@@ -12,8 +12,15 @@
 //!   stop there;
 //! - a step can't be paid: stop before it (passing an ally, give that step back with
 //!   `onMovementUndo` and stop one earlier);
+//! - the path ends on a unit's tile (one a script cut back): the same, give that step
+//!   back and stop one earlier (ours: what the original's `travel` does there isn't
+//!   known; `getCostForPath` cuts such an end back too);
 //! - entering an empty tile, a neighbour would attack: stop there, and take the free
 //!   attacks on arrival.
+//!
+//! A move stopped on units' tiles gives back every step onto them at its end, the last
+//! first, so one past two allies in a row doesn't end on the first (ours: the
+//! original's gives back one step only, which can leave the mover on an ally's tile).
 //!
 //! Then `onMovementStart(tile, steps)`. A move the player can't see (neither the start
 //! nor the destination is in view) completes at once and `travel` answers false. A
@@ -172,7 +179,6 @@ pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> 
 	let mut keep = path.len();
 	let mut cur = start;
 	let mut cur_level = level(start);
-	let mut prev_level = cur_level;
 	let mut last_empty = start;
 	let mut attacked_on_arrival = false;
 	for (i, step) in path.iter().enumerate() {
@@ -192,12 +198,8 @@ pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> 
 				break;
 			}
 			if !step_ok(vm, &mover, "onMovementStep", tile(&grid, vm, t)?, level(t) - cur_level)? {
-				if occupied(cur) {
-					step_ok(vm, &mover, "onMovementUndo", tile(&grid, vm, cur)?, cur_level - prev_level)?;
-					keep = i - 1;
-				} else {
-					keep = i;
-				}
+				// Passing allies, the steps onto them are given back below.
+				keep = i;
 				break;
 			}
 		}
@@ -206,12 +208,21 @@ pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> 
 			keep = i + 1;
 			break;
 		}
-		prev_level = cur_level;
 		cur_level = level(t);
 		cur = t;
 		if !occupied(t) {
 			last_empty = t;
 		}
+	}
+	// A move that would end on units' tiles (a step past allies can't be paid, or a
+	// script cut the path back to end on one): the mover can't stay on any, so each
+	// such step is given back (`onMovementUndo`), the last first, and he stops before
+	// them. Every step kept was taken (`onMovementStep`); a move stopped elsewhere
+	// ends on an empty tile.
+	while keep > 0 && occupied(path[keep - 1].tile) {
+		let (to, from) = (path[keep - 1].tile, if keep > 1 { path[keep - 2].tile } else { start });
+		step_ok(vm, &mover, "onMovementUndo", tile(&grid, vm, to)?, level(to) - level(from))?;
+		keep -= 1;
 	}
 	let path: Vec<_> = path.into_iter().take(keep).collect();
 	nav.borrow_mut().path = path.clone();
