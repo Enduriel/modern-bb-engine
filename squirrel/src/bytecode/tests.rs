@@ -1,4 +1,5 @@
 use super::*;
+use super::code::Code;
 use crate::SQVM;
 
 /// `source` compiled by the VM, as the stream `write_closure` gives.
@@ -135,4 +136,105 @@ fn an_encoded_stream_loads_and_runs_with_a_changed_literal() {
 	main.literals[slot] = Constant::Float(0.5);
 	let closure = vm.load_closure(&encode(&main)).unwrap();
 	assert_eq!(closure.call_ret::<f64, _>(&vm, ()).unwrap(), Some(2.0));
+}
+
+/// Every function in a script, depth first.
+fn all_functions(root: &FunctionProto) -> Vec<&FunctionProto> {
+	let mut out = vec![root];
+	let mut i = 0;
+	while i < out.len() {
+		let f = out[i];
+		out.extend(f.functions.iter());
+		i += 1;
+	}
+	out
+}
+
+#[test]
+fn code_decodes_and_encodes_back_unchanged() {
+	let vm = SQVM::new(1024);
+	let source = format!("{CLASS_SCRIPT} try {{ foreach (k, v in {{a = 1}}) {{ if (v > 0 && k != \"b\" || v) continue; }} }} catch (e) {{ throw e; }} function gen() {{ yield 1; }} foreach (x in gen()) {{}}");
+	let main = decode(&compiled(&vm, &source)).unwrap();
+	for f in all_functions(&main) {
+		let code = Code::decode(f).unwrap();
+		assert_eq!(&code.encode().unwrap(), f);
+	}
+}
+
+/// Run `source` (returning a value) after `edit` changed its top-level code.
+fn run_edited(source: &str, edit: impl FnOnce(&mut Code)) -> Option<i64> {
+	let vm = SQVM::new(1024);
+	let mut main = decode(&compiled(&vm, source)).unwrap();
+	let mut code = Code::decode(&main).unwrap();
+	edit(&mut code);
+	main = code.encode().unwrap();
+	vm.load_closure(&encode(&main)).unwrap().call_ret::<i64, _>(&vm, ()).unwrap()
+}
+
+#[test]
+fn inserting_keeps_jumps_on_their_instructions() {
+	// A loop: inserting before the loop's condition doesn't break its jumps.
+	let source = "local n = 0; for (local i = 0; i < 5; i++) { n += i; } return n;";
+	assert_eq!(run_edited(source, |_| {}), Some(10));
+	// The loop's exit jumps straight to the `return`: inserted before it, the new code is
+	// skipped until the jump is sent to it.
+	let double = |retarget: bool| move |code: &mut Code| {
+		// `return n` -> `n = n * 2; return n` (n is register 1 here, the first local).
+		let ret = (0..code.len()).find(|&i| code.get(i).unwrap().op == Op::Return).unwrap();
+		let n = code.get(ret).unwrap().arg1 as u8;
+		let two = code.add_literal(Constant::Integer(2));
+		let tmp = code.alloc_temp().unwrap();
+		code.insert_before(ret, vec![Instr::new(Op::Load, tmp, two, 0, 0), Instr::new(Op::Mul, n, i32::from(n), tmp, 0)]).unwrap();
+		if retarget {
+			code.retarget(ret + 2, ret).unwrap();
+		}
+	};
+	assert_eq!(run_edited(source, double(false)), Some(10));
+	assert_eq!(run_edited(source, double(true)), Some(20));
+}
+
+#[test]
+fn removing_an_instruction_hands_its_jumps_on() {
+	// `if (x) n = 1; n = n + 10` with the `n = 1` removed: the jump past it lands on what follows.
+	let source = "local x = false; local n = 5; if (x) { n = 1; } n = n + 10; return n;";
+	let out = run_edited(source, |code| {
+		let i = (0..code.len()).find(|&i| code.get(i).unwrap().op == Op::LoadInt && code.get(i).unwrap().arg1 == 1).unwrap();
+		code.remove(i).unwrap();
+	});
+	assert_eq!(out, Some(15));
+}
+
+#[test]
+fn inserted_code_reports_the_line_it_was_put_before() {
+	let vm = SQVM::new(1024);
+	let main = decode(&compiled(&vm, "local a = 1;\nlocal b = 2;\nreturn a + b;")).unwrap();
+	let mut code = Code::decode(&main).unwrap();
+	let i = (0..code.len()).find(|&i| code.line_of(i) == 3).unwrap();
+	code.insert_before(i, vec![Instr::new(Op::LoadNulls, 0, 0, 0, 0)]).unwrap();
+	assert_eq!(code.line_of(i), 3);
+	assert_eq!(code.line_of(i + 1), 3);
+	code.insert_after(i - 1, vec![Instr::new(Op::LoadNulls, 0, 0, 0, 0)]).unwrap();
+	assert_eq!(code.line_of(i), 2, "after an instruction: its line");
+}
+
+#[test]
+fn register_of_finds_parameters_and_live_locals() {
+	let vm = SQVM::new(1024);
+	let main = decode(&compiled(&vm, "function f(_a, _b) { local c = _a + _b; return c; }")).unwrap();
+	let code = Code::decode(&main.functions[0]).unwrap();
+	assert_eq!(code.register_of("this", 0), Some(0));
+	assert_eq!(code.register_of("_b", 0), Some(2));
+	let ret = (0..code.len()).find(|&i| code.get(i).unwrap().op == Op::Return).unwrap();
+	assert_eq!(code.register_of("c", ret), Some(3));
+	assert_eq!(code.register_of("nothing", ret), None);
+}
+
+#[test]
+fn disassembly_names_operands() {
+	let vm = SQVM::new(1024);
+	let main = decode(&compiled(&vm, CLASS_SCRIPT)).unwrap();
+	let text = disasm::disassemble(&Code::decode(&main.functions[0]).unwrap());
+	assert!(text.starts_with("function create(this): "), "{text}");
+	assert!(text.contains("lit") && text.contains("(0.25)"), "{text}");
+	assert!(text.contains("Return"), "{text}");
 }

@@ -1,9 +1,10 @@
 //! The bytecode model transpiler hooks work on (`squirrel::bytecode`, ROADMAP X17),
 //! over every compiled script the game ships: decoding then encoding gives back the
-//! same bytes, and every function the listing names resolves to itself.
+//! same bytes, every function the listing names resolves to itself, and every
+//! function's code goes through the editable model unchanged.
 
 use bb_engine::{DatArchive, transcode_cnut};
-use squirrel::bytecode::{FunctionPath, decode, encode, list_functions};
+use squirrel::bytecode::{Code, FunctionPath, FunctionProto, decode, encode, list_functions};
 
 /// The install's first archive (in `harness::STEAM_DATA_DIR`).
 fn data_001() -> std::path::PathBuf {
@@ -45,4 +46,17 @@ fn every_vanilla_script_decodes_and_encodes_back_to_the_same_bytes() {
 		}
 	}
 	assert!(functions > 20_000, "only {functions} functions listed");
+}
+
+#[test]
+fn every_vanilla_function_goes_through_the_instruction_model_unchanged() {
+	let Some(scripts) = vanilla_scripts() else { return };
+	fn check(name: &str, f: &FunctionProto) {
+		let code = Code::decode(f).unwrap_or_else(|e| panic!("{name}: {e}"));
+		assert!(code.encode().unwrap_or_else(|e| panic!("{name}: {e}")) == *f, "{name}: {:?} changed", f.name);
+		f.functions.iter().for_each(|g| check(name, g));
+	}
+	for (name, bytes) in &scripts {
+		check(name, &decode(bytes).unwrap());
+	}
 }
