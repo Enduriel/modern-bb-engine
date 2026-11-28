@@ -599,3 +599,37 @@ fn a_parameter_type_from_outside_the_crate() {
 	)
 	.expect("the mask and the conversion both apply");
 }
+
+#[test]
+fn optional_parameters_may_be_left_out() {
+	use super::Optional;
+
+	let mut vm = SQVM::new(1024);
+	// find(op, from = 0): `from` may be left out; `label` may also be null.
+	vm.register("find", |op: i64, from: Optional<i64>| op * 100 + from.0.unwrap_or(0));
+	vm.register("named", |label: Optional<Option<String>>| label.flatten().unwrap_or_else(|| "none".to_string()));
+	vm.execute_squirrel_script(
+		r#"
+		assert(find(3) == 300);
+		assert(find(3, 7) == 307);
+		assert(named() == "none");
+		assert(named(null) == "none");
+		assert(named("x") == "x");
+		function err(f) { try { f(); } catch (e) { return e; } return null; }
+		assert(err(@() find()) != null);                       // too few
+		assert(err(@() find(1, 2, 3)) == "wrong number of parameters");
+		assert(err(@() find(1, "a")) == "parameter 2 has an invalid type 'string' ; expected: 'integer'");
+		assert(err(@() named(5)) != null);
+		"#,
+	)
+	.expect("optional parameters");
+}
+
+#[test]
+#[should_panic(expected = "only the last parameters may be optional")]
+fn a_required_parameter_after_an_optional_one_is_refused() {
+	use super::Optional;
+
+	let mut vm = SQVM::new(1024);
+	vm.register("bad", |_a: Optional<i64>, _b: i64| ());
+}

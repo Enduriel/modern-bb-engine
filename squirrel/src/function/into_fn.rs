@@ -70,13 +70,6 @@ impl SqFunction for ClosureFn {
 	}
 }
 
-/// Expands to `1` for each argument, used to count fixed parameters.
-macro_rules! count_one {
-	($t:ident) => {
-		1i64
-	};
-}
-
 /// The parameters' Rust type names, a variadic tail (`; rest V`) as `...V`.
 macro_rules! arg_types {
 	($($arg:ident),* $(; rest $var:ident)?) => {{
@@ -106,10 +99,14 @@ macro_rules! impl_into_sq_function {
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
 				// `this` plus the fixed parameters.
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					#[allow(unused_mut)]
 					let mut idx = 2i64;
 					$(
@@ -146,7 +143,7 @@ macro_rules! impl_into_sq_function {
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
 				// Negative => "at least" `this` plus the fixed parameters.
-				let nparamscheck = -(1i64 $(+ count_one!($arg))*);
+				let (nparamscheck, _) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], true);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
@@ -196,10 +193,14 @@ macro_rules! impl_into_sq_function {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					let this = This::extract(vm);
 					#[allow(unused_mut)]
 					let mut idx = 2i64;
@@ -237,7 +238,7 @@ macro_rules! impl_into_sq_function {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = -(1i64 $(+ count_one!($arg))*);
+				let (nparamscheck, _) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], true);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
@@ -287,10 +288,14 @@ macro_rules! impl_into_sq_function {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					#[allow(unused_mut)]
 					let mut idx = 2i64;
 					$(
@@ -327,10 +332,14 @@ macro_rules! impl_into_sq_function {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					let this = This::extract(vm);
 					#[allow(unused_mut)]
 					let mut idx = 2i64;
@@ -368,7 +377,7 @@ macro_rules! impl_into_sq_function {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = -(1i64 $(+ count_one!($arg))*);
+				let (nparamscheck, _) = super::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], true);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {

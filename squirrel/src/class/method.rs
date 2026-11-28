@@ -72,13 +72,6 @@ pub trait IntoSqMethod<T, Marker> {
 	fn into_method_fn(self, name: String) -> Box<dyn SqFunction>;
 }
 
-/// Expands to `1` per argument, for counting fixed parameters.
-macro_rules! count_one {
-	($t:ident) => {
-		1i64
-	};
-}
-
 /// Shared prologue: resolve the `&mut T` receiver from `this` or throw. Expands to
 /// a `match` that `return`s the error sentinel on a wrong receiver.
 macro_rules! resolve_receiver {
@@ -114,10 +107,14 @@ macro_rules! impl_into_sq_method {
 				#[allow(unused_mut)]
 				let mut typemask = String::from("."); // the `this` (instance) slot
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = crate::function::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					let payload = resolve_receiver!(vm, name, T);
 					#[allow(unused_mut)]
 					let mut idx = 2i64;
@@ -161,10 +158,14 @@ macro_rules! impl_into_sq_method {
 				#[allow(unused_mut)]
 				let mut typemask = String::from(".");
 				$( <$arg as SqArg>::push_typemask(&mut typemask); )*
-				let nparamscheck = 1i64 $(+ count_one!($arg))*;
+				let (nparamscheck, max_args) = crate::function::param_count(&[$(<$arg as SqArg>::OPTIONAL),*], false);
 
 				let mut func = self;
 				let invoke = move |vm: &SQVM| -> squirrel_sys::SQInteger {
+					// More arguments than parameters (with optional ones, the VM checks only the least).
+					if (vm.stack_top() - 2) as usize > max_args {
+						return vm.throw_error("wrong number of parameters");
+					}
 					let payload = resolve_receiver!(vm, name, T);
 					#[allow(unused_mut)]
 					let mut idx = 2i64;

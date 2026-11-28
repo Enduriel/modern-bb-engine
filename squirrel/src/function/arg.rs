@@ -16,6 +16,9 @@ pub trait SqArg {
 	/// types; a borrow of the stack (e.g. `&'a str`) for borrowed ones.
 	type Item<'a>;
 
+	/// Whether a script may leave this parameter out ([`Optional`](super::Optional)).
+	const OPTIONAL: bool = false;
+
 	/// Append this type's type-mask character(s), e.g. `"i"`, `"s"`, `"i|o"`.
 	fn push_typemask(mask: &mut String);
 
@@ -154,5 +157,24 @@ impl<T: SqArg> SqArg for Option<T> {
 		} else {
 			T::from_sq(vm, idx).map(Some)
 		}
+	}
+}
+
+/// The parameter count a native's parameters give `sq_setparamscheck` (`this` included),
+/// and the most arguments it takes (`this` not included). `optional` says, for each fixed
+/// parameter, whether it may be left out; `variadic`, whether a variadic tail follows.
+/// Only the last fixed parameters may be optional.
+pub(crate) fn param_count(optional: &[bool], variadic: bool) -> (i64, usize) {
+	let required = optional.iter().take_while(|&&o| !o).count();
+	assert!(
+		optional[required..].iter().all(|&o| o),
+		"a native's required parameter follows an optional one: only the last parameters may be optional"
+	);
+	assert!(!(variadic && required < optional.len()), "a native with a variadic tail can't have optional parameters");
+	let at_least = 1 + required as i64;
+	if variadic || required < optional.len() {
+		(-at_least, if variadic { usize::MAX } else { optional.len() })
+	} else {
+		(at_least, optional.len())
 	}
 }

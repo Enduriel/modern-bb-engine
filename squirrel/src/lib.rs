@@ -15,7 +15,7 @@ pub use class::{ClassBuilder, Native, NewInstance, SqClass};
 pub(crate) use consts::{SQ_ERROR, SQ_OK};
 pub(crate) use function::CallArgs;
 pub use function::{
-	DynNumber, ForwardArgs, Forwarded, FromArg, MemberKey, Number, Retained, SqStrongRef, StackArg, StackArgs, This, Truncating,
+	DynNumber, ForwardArgs, Forwarded, FromArg, MemberKey, Number, Optional, Retained, SqStrongRef, StackArg, StackArgs, This, Truncating,
 	Variadic,
 };
 pub use identity::{Identity, IdentityHasher, IdentityMap};
