@@ -178,6 +178,18 @@
 	// length is cut down to whole pixels (`height: 12.2%` of 250px is 30px there, 30.5px
 	// here), and stacked boxes don't drift by half pixels. CSS's `round()` does the same
 	// in the declaration.
+	//
+	// At UI scale 1 only, as the half pixel above. Under a zoom old WebKit cuts every
+	// length to whole screen pixels, not only percentages (at 1.1 the shop's
+	// `6.4rem` column is 70 of them, 63.64px), so what fits in a box still fits.
+	// Cutting the percentages alone, and to whole CSS pixels, broke that: the town shop's
+	// `48rem + 6.4rem + 48rem` floating columns fill a dialog of `width: 100%` of
+	// `102.4rem`, which came out 1023px against their 1024, and the shop's list wrapped
+	// below, out of sight; a tooltip's row (`width: 100%` of 30rem) came out 299px
+	// against its icon's 3rem and text's 27rem, and every line with an icon put its text
+	// below the icon (both probed at 1.1, `bb-ui/tests/ui_scale_layout_ui.rs`). Left as
+	// it is, a percentage keeps the parent's length as Chromium snaps it, and lengths
+	// summing to it still fit.
 	var BOX_PROPERTIES = ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
 		'top', 'right', 'bottom', 'left', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
 		'padding-top', 'padding-right', 'padding-bottom', 'padding-left'];
@@ -187,7 +199,8 @@
 			var property = BOX_PROPERTIES[i];
 			var value = style.getPropertyValue(property);
 			if (/^-?[\d.]+%$/.test(value)) {
-				style.setProperty(property, 'round(to-zero, ' + value + ', 1px)', style.getPropertyPriority(property));
+				style.setProperty(property, 'calc(' + value + ' + (round(to-zero, ' + value + ', 1px) - ' + value + ') * ' +
+					'max(0, 1 - abs(var(--bb-zoom, 1) - 1) * 1000))', style.getPropertyPriority(property));
 			}
 		}
 	}
