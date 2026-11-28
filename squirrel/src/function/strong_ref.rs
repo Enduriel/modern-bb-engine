@@ -356,6 +356,26 @@ impl SqStrongRef {
 		}
 	}
 
+	/// Create or replace slot `key` on this table or class (`obj.key <- value`). A class
+	/// that already has instances takes new methods only (Squirrel locks its fields).
+	pub fn new_slot<V: SqValue>(&self, vm: &SQVM, key: &str, value: V) -> Result<(), String> {
+		let ptr = vm.as_ptr();
+		unsafe {
+			self.push(vm); // [obj]
+			vm.push_string(key); // [obj, key]
+			value.push_value(vm); // [obj, key, value]
+			let ok = squirrel_sys::sq_newslot(ptr, -3, 0) == SQ_OK; // pops key + value -> [obj]
+			squirrel_sys::sq_pop(ptr, 1);
+			if ok {
+				Ok(())
+			} else {
+				let message = read_last_error(vm);
+				squirrel_sys::sq_reseterror(ptr);
+				Err(format!("new slot '{key}': {message}"))
+			}
+		}
+	}
+
 	/// Call the referenced closure and read its return value as `R`, or `None` if
 	/// the return value is not an `R`.
 	pub fn call_ret<'a, R: SqValue, A: CallArgs>(

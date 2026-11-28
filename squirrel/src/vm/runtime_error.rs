@@ -106,6 +106,15 @@ fn locals(vm: &super::SQVM, level: i64) -> Vec<Local> {
 	out
 }
 
+/// The frame at `level` (0 innermost), without locals, or `None` past the outermost.
+pub(super) fn frame_at(vm: &super::SQVM, level: i64) -> Option<Frame> {
+	let mut si: squirrel_sys::SQStackInfos = unsafe { std::mem::zeroed() };
+	if unsafe { squirrel_sys::sq_stackinfos(vm.as_ptr(), level as _, &mut si) } < 0 {
+		return None;
+	}
+	Some(Frame { function: text(si.funcname), source: text(si.source), line: si.line, locals: Vec::new() })
+}
+
 /// The call stack from `level` down, innermost first, each frame with its locals or not.
 pub(super) fn frames_from(vm: &super::SQVM, mut level: i64, with_locals: bool) -> Vec<Frame> {
 	let mut out = Vec::new();
