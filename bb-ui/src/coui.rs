@@ -95,14 +95,12 @@ impl UiFiles {
 	/// A loose file in the data folder, matching each segment case-insensitively if the
 	/// exact name is missing. `data/<path>` is the data folder's `<path>` (vanilla's UI
 	/// loads its Cinzel fonts as `coui://data/gfx/fonts/...`: in the original, through the
-	/// install folder, which we don't read). Never leaves the data folder.
+	/// install folder, which we don't read). Never leaves the data folder: the path is
+	/// taken apart into plain names first ([`loose_names`]), whatever the page escaped
+	/// in its URL (`%5C`, `%3A`).
 	fn read_loose(&self, path: &str) -> Option<Vec<u8>> {
-		let path = path.strip_prefix("data/").unwrap_or(path);
 		let mut current = self.data_dir.clone()?;
-		for segment in path.split('/') {
-			if segment.is_empty() || segment == "." || segment == ".." {
-				return None;
-			}
+		for segment in loose_names(path)? {
 			let exact = current.join(segment);
 			current = if exact.exists() {
 				exact
@@ -120,6 +118,30 @@ impl UiFiles {
 		}
 		std::fs::read(current).ok()
 	}
+}
+
+/// The names a loose file's `path` goes through below the data folder, or `None` if it
+/// isn't a path below it. Either slash separates (the original opens these as Windows
+/// paths), a leading `data` is the data folder itself, and every name must be a
+/// [`plain_name`]. The same on every system, whatever its own paths allow.
+fn loose_names(path: &str) -> Option<Vec<&str>> {
+	let mut names: Vec<&str> = path.split(['/', '\\']).collect();
+	if names.len() > 1 && names[0] == "data" {
+		names.remove(0);
+	}
+	names.iter().all(|name| plain_name(name)).then_some(names)
+}
+
+/// Whether `name` names one file or folder below the folder it is looked up in, on
+/// every system: not empty, no separator, no `:` (a Windows drive or stream: joining
+/// `C:\x` to a path replaces the path there), no NUL, not `.` or `..` nor anything else
+/// ending in a dot or a space (Windows drops those, so `.. ` is `..`), and not one of
+/// Windows' devices (`CON`, `NUL.txt`, `COM1`: reading one reads the device).
+fn plain_name(name: &str) -> bool {
+	!name.is_empty()
+		&& !name.contains(['/', '\\', ':', '\0'])
+		&& !name.ends_with(['.', ' '])
+		&& !squirrel_bb::file_names::is_windows_device(name)
 }
 
 /// Open the archives, following a mod a probe has moved since it was listed (see
@@ -228,6 +250,65 @@ mod tests {
 		assert_eq!(files.read("gfx/fonts/cinzel.ttf").as_deref(), Some(&b"font"[..]), "case-insensitive");
 		assert_eq!(files.read("outside.txt"), None, "the install folder isn't read");
 		assert_eq!(files.read("data/../outside.txt"), None);
+		std::fs::remove_dir_all(game).unwrap();
+	}
+
+	/// What a page can ask for with escapes (`%5C` is `\`, `%3A` is `:`): on Windows a
+	/// name holding a separator or a drive would walk out of the data folder, so no
+	/// system takes one.
+	#[test]
+	fn loose_paths_hold_plain_names_only() {
+		let names = |url: &str| super::loose_names(&url_to_path(url).unwrap()).map(|n| n.join("|"));
+		for url in [
+			"coui://data/C:%5CUsers%5CPublic%5Cdesktop.ini",
+			"coui://data/C%3A/Users/Public/desktop.ini",
+			"coui://data/..%5C..%5C..%5Csteam_appid.txt",
+			"coui://data/gfx/..%5C..%5Coutside.txt",
+			"coui://data/%5C%5Cserver%5Cshare%5Cfile.txt",
+			"coui://data/%5CWindows%5Cwin.ini",
+			"coui://data/gfx/a%00b.png",
+			"coui://data/gfx/file.txt::$DATA",
+			"coui://data/gfx/..%20/outside.txt",
+			"coui://data/gfx/.../outside.txt",
+			"coui://data/gfx/con",
+			"coui://data/gfx/NUL.txt",
+			"coui://data/gfx/Com1.png",
+			"coui://data/gfx/COM%C2%B9",
+			"coui://data/gfx/lpt%C2%B3.txt",
+		] {
+			assert_eq!(names(url), None, "{url}");
+		}
+		assert_eq!(names("coui://data/gfx/fonts/Cinzel.ttf").as_deref(), Some("gfx|fonts|Cinzel.ttf"));
+		assert_eq!(names("coui://gfx/fonts/Cinzel.ttf").as_deref(), Some("gfx|fonts|Cinzel.ttf"));
+		// Either slash separates, as in the original's Windows paths.
+		assert_eq!(names("coui://data/gfx%5Cfonts%5CCinzel.ttf").as_deref(), Some("gfx|fonts|Cinzel.ttf"));
+		// Names that only look like those.
+		assert_eq!(names("coui://data/gfx/console.png").as_deref(), Some("gfx|console.png"));
+		assert_eq!(names("coui://data/gfx/a..b.png").as_deref(), Some("gfx|a..b.png"));
+		assert_eq!(names("coui://data/gfx/COM10.png").as_deref(), Some("gfx|COM10.png"));
+		assert_eq!(names("coui://data/gfx/COM%C2%B9%C2%B9").as_deref(), Some("gfx|COM¹¹"));
+	}
+
+	/// The same through the file system, where this system's can show it: either slash
+	/// separates, and a name with a drive or a separator in it is refused, even one that
+	/// exists (here a file may be named `C:\secret.txt`).
+	#[test]
+	fn loose_files_are_found_by_plain_names_only() {
+		let game = std::env::temp_dir().join(format!("bb-coui-names-{}", std::process::id()));
+		std::fs::create_dir_all(game.join("data/gfx/fonts")).unwrap();
+		std::fs::write(game.join("data/gfx/fonts/Cinzel.ttf"), b"font").unwrap();
+		std::fs::write(game.join("outside.txt"), b"install folder").unwrap();
+		let files = super::UiFiles::open(&[], Some(game.join("data"))).unwrap();
+		assert_eq!(files.read("data/..\\outside.txt"), None);
+		assert_eq!(files.read("data/gfx\\..\\..\\outside.txt"), None);
+		#[cfg(unix)]
+		{
+			std::fs::write(game.join("data/C:\\secret.txt"), b"secret").unwrap();
+			std::fs::write(game.join("data/gfx/..\\..\\outside.txt"), b"secret").unwrap();
+			assert_eq!(files.read("data/C:\\secret.txt"), None, "a drive");
+			assert_eq!(files.read("data/gfx/..\\..\\outside.txt"), None, "a separator in a name");
+		}
+		assert_eq!(files.read("data\\gfx\\FONTS/cinzel.ttf").as_deref(), Some(&b"font"[..]), "mixed slashes");
 		std::fs::remove_dir_all(game).unwrap();
 	}
 
