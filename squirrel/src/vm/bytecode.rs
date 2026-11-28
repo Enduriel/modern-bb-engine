@@ -104,7 +104,31 @@ impl SQVM {
 	/// Load a serialized closure (as produced by `sq_writeclosure`, in this VM's
 	/// format) from `bytes`, returning it as an owned reference. Run it with
 	/// [`SqStrongRef::call`] (which binds `this` to the root table).
+	///
+	/// The stream is checked first: it must decode, and every function in it must pass
+	/// the verifier ([`bytecode::verify_tree`](crate::bytecode::verify_tree)), because
+	/// the VM runs what it loads without checking a register, a literal or a jump. That
+	/// costs several times the load itself; code known to be the compiler's can skip it
+	/// with [`load_closure_unchecked`](Self::load_closure_unchecked).
 	pub fn load_closure(&self, bytes: &[u8]) -> Result<SqStrongRef, String> {
+		let root = crate::bytecode::decode(bytes).map_err(|e| e.to_string())?;
+		crate::bytecode::verify_tree(&root).map_err(|e| format!("the code is unsafe to run: {e}"))?;
+		// SAFETY: every function of the stream passed the verifier, and the stream handed
+		// to the VM is the one written from what was verified.
+		unsafe { self.load_closure_unchecked(&crate::bytecode::encode(&root)) }
+	}
+
+	/// [`load_closure`](Self::load_closure) without the checks.
+	///
+	/// # Safety
+	/// `bytes` must be a stream whose code stays inside its own tables and frame: one
+	/// this VM's compiler wrote (`write_closure`), the transcode of one the original's
+	/// compiler wrote, or one whose every function passed the verifier. The VM trusts
+	/// the stream's counts, registers, literal and function indices and jumps; anything
+	/// else is memory corruption when it loads or runs. A stream only said to be the
+	/// original compiler's (a mod's `.cnut`) can't be told from a hand-made or corrupt
+	/// one: a caller that loads it unchecked takes that on, as the original does.
+	pub unsafe fn load_closure_unchecked(&self, bytes: &[u8]) -> Result<SqStrongRef, String> {
 		let ptr = self.as_ptr();
 		let mut reader = ByteReader {
 			data: bytes.as_ptr(),

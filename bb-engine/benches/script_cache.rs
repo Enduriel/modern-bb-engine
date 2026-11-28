@@ -22,7 +22,7 @@ use squirrel_bb::{LoadedScript, ScriptSource};
 fn load_compiled(vm: &SQVM, source: &DatScriptSource, path: &str) {
 	let context = || 0x5eed;
 	match source.load_for(path, &context) {
-		Some(LoadedScript::Bytecode(bytes)) => drop(black_box(vm.load_closure(&bytes))),
+		Some(LoadedScript::Bytecode(bytes)) => drop(black_box(unsafe { vm.load_closure_unchecked(&bytes) })),
 		Some(LoadedScript::Source(text)) => {
 			let closure = vm.compile(&String::from_utf8_lossy(&text), path);
 			if let Ok(closure) = &closure

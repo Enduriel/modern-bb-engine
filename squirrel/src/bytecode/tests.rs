@@ -352,7 +352,8 @@ fn run_unverified(source: &str, edit: impl FnOnce(&mut Code)) -> Result<(), Stri
 	vm.set_print_handler(|_| {});
 	let mut code = Code::decode(&decode(&compiled(&vm, source)).unwrap()).unwrap();
 	edit(&mut code);
-	vm.load_closure(&encode(&code.encode().unwrap())).unwrap().call(&vm, ())
+	// SAFETY: the edits these tests make are ones the VM itself checks.
+	unsafe { vm.load_closure_unchecked(&encode(&code.encode().unwrap())) }.unwrap().call(&vm, ())
 }
 
 #[test]
@@ -473,7 +474,8 @@ fn the_verifier_rejects_a_tail_call_with_a_trap_pushed() {
 fn the_vm_runs_a_tail_call_with_a_trap_pushed_as_a_call() {
 	let (main, _) = tail_call_under_a_trap(TAIL_CALL_IN_TRY, "caller");
 	let vm = SQVM::new(1024);
-	let result = vm.load_closure(&encode(&main)).unwrap().call_ret::<String, _>(&vm, ()).unwrap();
+	// SAFETY: the VM makes the one thing the verifier rejects here a plain call.
+	let result = unsafe { vm.load_closure_unchecked(&encode(&main)) }.unwrap().call_ret::<String, _>(&vm, ()).unwrap();
 	assert_eq!(result.as_deref(), Some("the handler's literal"));
 }
 
@@ -505,4 +507,55 @@ fn the_verifier_rejects_debug_information_the_vm_cant_read() {
 	main.functions[0].outer_values[0].name = Constant::Float(1.0);
 	let err = verify(&main.functions[0]).expect_err("its own outer value");
 	assert!(err.message.contains("isn't a string"), "{err}");
+}
+
+/// Loading is checked: code that would read outside its function's tables doesn't load.
+#[test]
+fn a_stream_that_fails_the_verifier_does_not_load() {
+	let vm = SQVM::new(1024);
+	let mut code = Code::decode(&main_of("local a = \"x\"; return a;")).unwrap();
+	let load = first(&code, Op::Load);
+	code.get_mut(load).unwrap().arg1 = 1_000_000;
+	let bytes = encode(&code.encode().unwrap());
+	let err = vm.load_closure(&bytes).err().expect("a literal a million past the table");
+	assert!(err.contains("a literal outside the table"), "{err}");
+	// In a nested function too, and a stream that isn't one.
+	let mut main = main_of("function f() { local a = \"x\"; return a; } return f();");
+	let mut code = Code::decode(&main.functions[0]).unwrap();
+	let load = first(&code, Op::Load);
+	code.get_mut(load).unwrap().arg1 = 1_000_000;
+	main.functions[0] = code.encode().unwrap();
+	let err = vm.load_closure(&encode(&main)).err().expect("the nested function is checked");
+	assert!(err.contains("a literal outside the table") && err.contains("f"), "{err}");
+	assert!(vm.load_closure(b"not a closure stream").is_err());
+	// What the compiler made loads and runs.
+	let good = vm.load_closure(&compiled(&vm, "return 6 * 7;")).unwrap();
+	assert_eq!(good.call_ret::<i64, _>(&vm, ()).unwrap(), Some(42));
+}
+
+/// A stream's root has no function around it to take outer values from: the VM makes
+/// its closure with every outer null, so a root that reads one doesn't load. Nor does
+/// a nested function that copies an outer of the root.
+#[test]
+fn a_root_with_outer_values_does_not_load() {
+	let vm = SQVM::new(1024);
+	let mut main = main_of("return 1;");
+	main.outer_values.push(proto::OuterValue { kind: 0, src: Constant::Integer(0), name: Constant::string("x") });
+	let mut code = Code::decode(&main).unwrap();
+	let ret = first(&code, Op::Return);
+	code.insert_before(ret, vec![Instr::new(Op::GetOuter, 0, 0, 0, 0)]).unwrap();
+	let main = code.encode().unwrap();
+	// Its own code is fine: it is the root that can't have outer values.
+	verify(&main).unwrap();
+	let err = verify_tree(&main).expect_err("a root with an outer value");
+	assert!(err.message.contains("root") && err.message.contains("outer"), "{err}");
+	let err = vm.load_closure(&encode(&main)).err().expect("a root with an outer value doesn't load");
+	assert!(err.contains("outer"), "{err}");
+
+	// A nested function's outer copied from the root's own (kind 1): there is none.
+	let mut main = main_of("local a = 1; local f = function() { return a; }; return f();");
+	main.functions[0].outer_values[0].kind = 1;
+	main.functions[0].outer_values[0].src = Constant::Integer(0);
+	let err = vm.load_closure(&encode(&main)).err().expect("a nested outer copied from a root's");
+	assert!(err.contains("outer value \"a\" reads 0, outside 0"), "{err}");
 }

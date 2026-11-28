@@ -46,7 +46,7 @@ pub fn decode(bytes: &[u8]) -> Result<FunctionProto, DecodeError> {
 	for width in WIDTHS {
 		r.expect_tag(width, "the VM's value widths (1/8/8)")?;
 	}
-	let proto = read_proto(&mut r)?;
+	let proto = read_proto(&mut r, 0)?;
 	r.expect_tag(TAIL, "TAIL")?;
 	if r.pos != bytes.len() {
 		return Err(r.error("bytes after the stream's end"));
@@ -150,7 +150,15 @@ impl Reader<'_> {
 	}
 }
 
-fn read_proto(r: &mut Reader) -> Result<FunctionProto, DecodeError> {
+/// How deep functions may nest in a stream: far past anything written by hand (each
+/// level is a function declared inside another), and a bound on the decoder's (and the
+/// VM loader's) own recursion.
+pub const MAX_NESTING: usize = 200;
+
+fn read_proto(r: &mut Reader, depth: usize) -> Result<FunctionProto, DecodeError> {
+	if depth > MAX_NESTING {
+		return Err(r.error(format!("functions nested deeper than {MAX_NESTING}")));
+	}
 	r.expect_tag(PART, "PART")?;
 	let source_name = r.constant()?;
 	let name = r.constant()?;
@@ -191,7 +199,7 @@ fn read_proto(r: &mut Reader) -> Result<FunctionProto, DecodeError> {
 		})
 		.collect::<Result<_, DecodeError>>()?;
 	r.expect_tag(PART, "PART")?;
-	let functions = (0..n_functions).map(|_| read_proto(r)).collect::<Result<_, _>>()?;
+	let functions = (0..n_functions).map(|_| read_proto(r, depth + 1)).collect::<Result<_, _>>()?;
 	let stack_size = r.i64()?;
 	let generator = match r.u8()? {
 		0 => false,

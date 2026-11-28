@@ -81,7 +81,14 @@ pub(crate) fn include<S: ScriptSource>(
 			}
 			compiled
 		}
-		LoadedScript::Bytecode(bytes) => vm.load_closure(&bytes),
+		// SAFETY: a source's bytecode is the transcode of a `.cnut` file or this VM's own
+		// compile kept by the script cache (keyed and checksummed). The game's own `.cnut`
+		// files are its compiler's output. A mod's is only said to be: a hand-made or
+		// corrupt one breaks `load_closure_unchecked`'s contract and can corrupt memory,
+		// as it can in the original, which loads it unchecked too. That is accepted for
+		// parity: verifying would cost several times the load (some 360 ms over the
+		// game's 3,100 scripts against 80).
+		LoadedScript::Bytecode(bytes) => unsafe { vm.load_closure_unchecked(&bytes) },
 	};
 	// Transpilers registered for this script patch its code now, before it runs. They
 	// see its float literals rounded to single precision, as the mods' own scripts

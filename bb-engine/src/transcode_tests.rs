@@ -4,6 +4,8 @@ use super::{HEAD, MAX_FUNCTION_NESTING, PART, TAG_FAFA, TAIL, transcode_cnut};
 
 /// `OT_NULL`: an object with no data after its tag.
 const NULL: u32 = 0x0100_0001;
+/// `_OP_RETURN`; with `_arg0` 0xFF it returns null.
+const RETURN: u8 = 0x17;
 
 fn u32le(out: &mut Vec<u8>, v: u32) {
 	out.extend_from_slice(&v.to_le_bytes());
@@ -18,18 +20,27 @@ fn header() -> Vec<u8> {
 }
 
 /// A script of empty functions, each nested in the one before: `depth` of them, the
-/// script's top level included. 89 bytes a function.
+/// script's top level included. 101 bytes a function.
 fn nested(depth: usize) -> Vec<u8> {
 	let mut out = header();
 	for level in 0..depth {
-		// Its start, source name and name, then its counts: only a nested function.
-		for v in [PART, NULL, NULL, PART, 0, 0, 0, 0, 0, 0, 0, u32::from(level + 1 < depth)] {
+		// Its start, source name and name, then its counts: `this`, one instruction and
+		// a nested function.
+		for v in [PART, NULL, NULL, PART, 0, 1, 0, 0, 0, 0, 1, u32::from(level + 1 < depth)] {
 			u32le(&mut out, v);
 		}
-		// Its empty sections, the nested functions' last.
-		for _ in 0..8 {
+		// Its sections, the nested functions' last: no literals, `this` (unnamed), nothing
+		// until its one instruction, `return null`.
+		u32le(&mut out, PART);
+		u32le(&mut out, PART);
+		u32le(&mut out, NULL);
+		for _ in 0..5 {
 			u32le(&mut out, PART);
 		}
+		let mut ret = [0, 0, 0, 0, RETURN, 0xFF, 0, 0];
+		crate::crypt::encrypt_chunk(&mut ret); // a block of the stream, as the game writes it
+		out.extend_from_slice(&ret);
+		u32le(&mut out, PART);
 	}
 	for _ in 0..depth {
 		u32le(&mut out, 2); // _stacksize
@@ -65,3 +76,4 @@ fn a_string_length_of_2_gb_or_more_is_an_error() {
 	}
 	assert_eq!(transcode_cnut(&cnut).unwrap_err(), "negative string length in cnut: -2147483648");
 }
+

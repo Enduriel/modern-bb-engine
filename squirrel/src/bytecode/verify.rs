@@ -23,6 +23,8 @@
 //! - the stack holding the parameters; the nested functions' outer values and default
 //!   parameters (read from this frame when a closure is made) inside it; at least
 //!   one parameter (`this`);
+//! - for a whole stream ([`verify_tree`]), no outer values in the root, whose closure
+//!   the VM makes with every outer null;
 //! - debug information the VM reads unchecked: locals' registers inside the stack, and
 //!   the names of locals and outer values strings.
 //!
@@ -125,6 +127,31 @@ pub fn verify(proto: &FunctionProto) -> Result<(), VerifyError> {
 				return fail(None, format!("nested function {n}: a default parameter at register {d}, outside the stack's {ss}"));
 			}
 		}
+	}
+	Ok(())
+}
+
+/// [`verify`] `root` and every function nested in it, to any depth: what a whole stream
+/// must pass before the VM may run it. An error in a nested function names it.
+///
+/// The root has no function around it: the VM makes its closure with every outer value
+/// null, so a root with any is rejected (and with none, no nested function can copy
+/// one from it).
+pub fn verify_tree(root: &FunctionProto) -> Result<(), VerifyError> {
+	if !root.outer_values.is_empty() {
+		return fail(None, format!("the root function has {} outer values (it has no function to take them from)", root.outer_values.len()));
+	}
+	verify_nested(root)
+}
+
+/// [`verify`] `proto` and every function nested in it.
+fn verify_nested(proto: &FunctionProto) -> Result<(), VerifyError> {
+	verify(proto)?;
+	for (n, child) in proto.functions.iter().enumerate() {
+		verify_nested(child).map_err(|e| {
+			let name = child.name_text().unwrap_or_else(|| format!("#{n}"));
+			VerifyError { instruction: e.instruction, message: format!("in nested function {name}: {}", e.message) }
+		})?;
 	}
 	Ok(())
 }

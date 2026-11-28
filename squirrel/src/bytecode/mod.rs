@@ -39,4 +39,4 @@ pub use op::Op;
 pub use path::{FunctionEntry, FunctionPath, PathError, Segment, list_functions};
 pub use proto::{FunctionProto, LineInfo, LocalVarInfo, OuterValue, RawInstruction};
 pub use stream::{DecodeError, decode, encode};
-pub use verify::{VerifyError, verify};
+pub use verify::{VerifyError, verify, verify_tree};
