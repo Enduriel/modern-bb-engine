@@ -13,6 +13,7 @@
 //!   a reader never sees a partial file.
 //! - **Failures:** filesystem errors are never fatal. The cache is an optimisation.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -111,22 +112,13 @@ impl ScriptCache {
 	/// The cache configured by the environment:
 	/// - `BB_SCRIPT_CACHE=off` (or `0`) disables it;
 	/// - `BB_SCRIPT_CACHE=<dir>` roots it at `dir`;
-	/// - otherwise it goes in `$XDG_CACHE_HOME/bb-modern-engine/scripts`, falling back to
-	///   `~/.cache/bb-modern-engine/scripts`.
+	/// - otherwise it goes in `scripts` in the engine's folder in the system's cache
+	///   folder ([`bb_assets::cache_dir`]: `~/.cache` or `$XDG_CACHE_HOME`,
+	///   `%LOCALAPPDATA%`, `~/Library/Caches`), beside the sheet cache.
 	///
 	/// `None` if disabled or no location can be determined.
 	pub fn from_env() -> Option<ScriptCache> {
-		let root = match std::env::var_os("BB_SCRIPT_CACHE") {
-			Some(v) if v == "off" || v == "0" => return None,
-			Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-			_ => std::env::var_os("XDG_CACHE_HOME")
-				.filter(|v| !v.is_empty())
-				.map(PathBuf::from)
-				.or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))?
-				.join("bb-modern-engine")
-				.join("scripts"),
-		};
-		Some(ScriptCache::at(root))
+		root(std::env::var_os("BB_SCRIPT_CACHE"), bb_assets::cache_dir::engine_cache_dir()).map(ScriptCache::at)
 	}
 
 	/// The directory this cache generation lives in.
@@ -173,6 +165,17 @@ impl ScriptCache {
 	}
 }
 
+/// Where the cache is rooted: where `setting` (`BB_SCRIPT_CACHE`) says, else in the
+/// engine's cache folder `cache_dir`. `None` if the setting turns it off, or there is
+/// neither.
+fn root(setting: Option<OsString>, cache_dir: Option<PathBuf>) -> Option<PathBuf> {
+	match setting {
+		Some(v) if v == "off" || v == "0" => None,
+		Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+		_ => cache_dir.map(|dir| dir.join("scripts")),
+	}
+}
+
 /// Check a file's header against `key` and its payload against the stored length and
 /// checksum; the payload's offset if everything matches.
 fn parse_header(data: &[u8], key: &[u8]) -> Option<usize> {
@@ -197,8 +200,9 @@ fn parse_header(data: &[u8], key: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-	use super::{CacheKey, ScriptCache};
-	use std::path::Path;
+	use super::{CacheKey, ScriptCache, root};
+	use std::ffi::OsString;
+	use std::path::{Path, PathBuf};
 
 	fn key(entry: &str, crc32: u32) -> CacheKey<'_> {
 		CacheKey {
@@ -218,6 +222,19 @@ mod tests {
 		));
 		let _ = std::fs::remove_dir_all(&root);
 		ScriptCache::at(root)
+	}
+
+	#[test]
+	fn goes_in_the_engines_cache_folder_unless_the_setting_says_otherwise() {
+		let cache_dir = || Some(PathBuf::from("/caches/bb-modern-engine"));
+		let setting = |v: &str| Some(OsString::from(v));
+		assert_eq!(root(None, cache_dir()), Some(PathBuf::from("/caches/bb-modern-engine/scripts")));
+		assert_eq!(root(setting(""), cache_dir()), Some(PathBuf::from("/caches/bb-modern-engine/scripts")));
+		assert_eq!(root(setting("/elsewhere"), cache_dir()), Some(PathBuf::from("/elsewhere")));
+		assert_eq!(root(setting("/elsewhere"), None), Some(PathBuf::from("/elsewhere")));
+		assert_eq!(root(setting("off"), cache_dir()), None);
+		assert_eq!(root(setting("0"), cache_dir()), None);
+		assert_eq!(root(None, None), None, "a system with no cache folder");
 	}
 
 	#[test]
