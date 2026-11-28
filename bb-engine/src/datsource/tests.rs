@@ -107,3 +107,32 @@ fn a_script_whose_file_doesnt_load_is_not_a_missing_script() {
 	assert!(source.load("scripts/fine").is_some() && source.load_failure("scripts/fine").is_none());
 	assert!(source.load("scripts/none").is_none() && source.load_failure("scripts/none").is_none());
 }
+
+#[test]
+fn a_file_that_doesnt_read_is_not_replaced_by_an_earlier_archives() {
+	let mut game = Game::new("unreadable-file");
+	game.zip("data_001.dat", &[("gfx/masks/hex_mask.0", b"vanilla", MID)])
+		.raw_zip("mod_a.zip", &[RawEntry::stored("gfx/masks/hex_mask.0", b"mod").method(12)]);
+	let source = game.source();
+	let rows = crate::unreadable::logged(|| {
+		assert_eq!(source.read_file("gfx/masks/hex_mask.0"), None);
+		assert_eq!(source.read_file("gfx/masks/hex_mask.0"), None, "asked for again");
+	});
+	let rows: Vec<&String> = rows.iter().filter(|row| row.contains("bb-test-game-unreadable-file-")).collect();
+	assert_eq!(rows.len(), 1, "logged once: {rows:?}");
+	assert!(rows[0].starts_with("Failed to read \"gfx/masks/hex_mask.0\" in \"") && rows[0].contains("mod_a.zip\": the file is damaged"), "{}", rows[0]);
+}
+
+#[test]
+fn a_file_that_doesnt_read_is_logged_again_by_the_next_boot() {
+	let mut game = Game::new("unreadable-again");
+	game.raw_zip("mod_a.zip", &[RawEntry::stored("gfx/a.png", b"mod").method(12)]);
+	let boot = || {
+		let rows = crate::unreadable::logged(|| assert_eq!(game.source().read_file("gfx/a.png"), None));
+		rows.iter().filter(|row| row.contains("bb-test-game-unreadable-again-")).count()
+	};
+	assert_eq!(boot(), 1);
+	// Another boot in the same process (a test, a relaunch into a new log) opens the
+	// archives again, and logs it again.
+	assert_eq!(boot(), 1);
+}

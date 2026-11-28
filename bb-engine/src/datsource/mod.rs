@@ -255,7 +255,7 @@ impl ScriptSource for DatScriptSource {
 		let mut archives = self.archives.borrow_mut();
 		match self.locate(&archives, path)? {
 			Place::Dir(file) => std::fs::read(file).ok(),
-			Place::Archive(i) => archives[i].read(path),
+			Place::Archive(i) => archives[i].read_or_report(path),
 		}
 	}
 

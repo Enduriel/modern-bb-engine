@@ -66,6 +66,12 @@ impl RawEntry {
 		self
 	}
 
+	/// Marked as encrypted (the data is left as it is).
+	pub(crate) fn encrypted(mut self) -> RawEntry {
+		self.flags |= 1;
+		self
+	}
+
 	/// Written as a stream: the local header has no sizes, they follow the data.
 	pub(crate) fn sized_after(mut self) -> RawEntry {
 		self.flags |= SIZES_AFTER;

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use std::{fmt, io};
 
 use bb_test_core::mods_aside;
+use squirrel_bb::html_log::{self, Class};
 use squirrel_bb::{Engine, GameSettings, NativeConfig, installed_dlc};
 
 use crate::assets::{load_fog_stamp, load_sprites};
@@ -261,7 +262,7 @@ pub fn open_mounted(
 	crate::overrides::log(&source);
 	let sprites = source.with_archives(|archives| load_sprites(archives));
 	for failure in &sprites.failures {
-		eprintln!("[Error] brush {failure}");
+		html_log::engine(Class::Error, "Mods", &format!("Failed to load the brush {failure}."));
 	}
 	let mut config = NativeConfig {
 		is_steam_build: true,
@@ -279,7 +280,7 @@ pub fn open_mounted(
 	engine.sprites().set(sprites.registry);
 	match fog_stamp {
 		Ok(stamp) => engine.world_grid().set_fog_stamp(stamp),
-		Err(e) => eprintln!("[Error] fog of war: {e}"),
+		Err(e) => html_log::engine(Class::Error, "Core", &format!("No fog of war: {e}.")),
 	}
 	Ok(engine)
 }

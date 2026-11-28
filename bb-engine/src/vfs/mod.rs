@@ -21,6 +21,7 @@ mod shared_file;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,6 +73,10 @@ pub struct DatArchive {
 	/// The `zip` crate's reading of the archive, for an entry whose sizes come only after
 	/// its data (rare: a zip written as a stream), opened when one is first read.
 	whole: Option<ZipArchive<SharedFile>>,
+	/// The entries [`read_or_report`](Self::read_or_report) has logged: a texture is
+	/// asked for again whenever it is drawn. Per opened archive, so a boot that opens
+	/// the archives again (into a new log) logs them again.
+	reported: HashSet<String>,
 }
 
 impl DatArchive {
@@ -82,7 +87,7 @@ impl DatArchive {
 	pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
 		let path = path.as_ref().to_path_buf();
 		let (index, file) = opened::open(&path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-		Ok(DatArchive { index, file, path, whole: None })
+		Ok(DatArchive { index, file, path, whole: None, reported: HashSet::new() })
 	}
 
 	/// The path the archive was opened from.
@@ -182,6 +187,16 @@ impl DatArchive {
 		let entry = self.entry(name).filter(|e| e.method == 0)?;
 		let start = self.data_start(&entry)?;
 		self.holds(start, entry.size).then(|| EntryWindow::new(self.file.clone(), start, entry.size))
+	}
+
+	/// [`read`](Self::read), logging an entry the archive has and that doesn't read as an
+	/// error (to log.html and stderr), naming it and this archive, the first time.
+	pub fn read_or_report(&mut self, name: &str) -> Option<Vec<u8>> {
+		let bytes = self.read(name);
+		if bytes.is_none() && self.contains(name) && self.reported.insert(name.to_string()) {
+			crate::unreadable::log(name, &self.path);
+		}
+		bytes
 	}
 
 	/// Whether the archive has an entry at `name`.
