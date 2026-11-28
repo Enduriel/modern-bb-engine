@@ -4,7 +4,8 @@
 //! executable instead (`$ORIGIN`), where the package carries `libcef.so`.
 //!
 //! Also tells `bb --version` the Rust target it was built for (`BB_TARGET`), and on
-//! Windows (MSVC) links the game's icon into `bb.exe` as its resource (`src/icon/res.rs`).
+//! Windows (MSVC) links the game's icon into `bb.exe` as its resource (`src/icon/res.rs`)
+//! and gives its main thread, the game's, the stack it has on Linux and macOS.
 
 #[path = "src/icon/ico.rs"]
 mod ico;
@@ -15,6 +16,7 @@ mod res;
 fn main() {
 	println!("cargo::rustc-env=BB_TARGET={}", std::env::var("TARGET").unwrap_or_default());
 	icon_resource();
+	main_thread_stack();
 	println!("cargo::rerun-if-env-changed=DEP_CEF_DLL_WRAPPER_CEF_DIR");
 	println!("cargo::rerun-if-env-changed=BB_PACKAGE_RPATH");
 	let Ok(dir) = std::env::var("DEP_CEF_DLL_WRAPPER_CEF_DIR") else {
@@ -41,4 +43,14 @@ fn icon_resource() {
 	let path = std::path::Path::new(&target("OUT_DIR")).join("bb-icon.res");
 	std::fs::write(&path, res::icon_res(&images)).expect("the icon's .res file");
 	println!("cargo::rustc-link-arg-bins={}", path.display());
+}
+
+/// Windows: 8 MiB of stack for `bb.exe`'s main thread, where the game runs, as Linux and
+/// macOS give it (Windows' default is 1 MiB, the original's too). Scripts and the page's
+/// values nest as deep on every system (`bb_ui::json`'s limit takes 1 MiB of it).
+fn main_thread_stack() {
+	let target = |key: &str| std::env::var(key).unwrap_or_default();
+	if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
+		println!("cargo::rustc-link-arg-bins=/STACK:8388608");
+	}
 }
