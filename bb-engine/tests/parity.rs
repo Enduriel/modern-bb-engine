@@ -17,7 +17,9 @@
 //! `probe | key | reason`; one that starts matching again fails the test, so the list
 //! stays honest. A probe without a golden is reported (capture it) but does not fail.
 //! `PARITY_DUMP=<dir>` also writes our engine's output per probe there, for review.
-//! Skips if the Steam install is missing.
+//! Skips if the Steam install is missing, and skips the campaign probes if it lacks a
+//! DLC: the campaign goldens were captured with every DLC, and each changes a new
+//! campaign (Fangshire's helmet in the starting stash shifts every later draw).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -97,8 +99,14 @@ fn probes_match_the_original() {
 	// The probes, their groups and each group's script are bb-test's (the runner that
 	// captures the goldens from the original), so both engines run the same text.
 	let probes = test_file::find(&[parity_dir().join("probes")]).expect("the probes");
+	let missing = missing_dlc();
+	let mut skipped = Vec::new();
 	let mut parity = Parity::new();
 	for group in group::groups(&probes) {
+		if matches!(group.mode, Mode::Campaign(_)) && !missing.is_empty() {
+			skipped.extend(group.tests.iter().map(|probe| probe.name.clone()));
+			continue;
+		}
 		let output = RunOutput::read(&run_group(&group.mode, &group.source()), &[]);
 		if let Some(dump) = std::env::var_os("PARITY_DUMP") {
 			for section in output.sections.iter().filter(|s| !s.name.is_empty()) {
@@ -114,4 +122,21 @@ fn probes_match_the_original() {
 		}
 	}
 	parity.finish();
+	if !skipped.is_empty() {
+		harness::skip(format!(
+			"{} campaign probes: their goldens were captured with every DLC, and this install lacks {}",
+			skipped.len(),
+			missing.join(", ")
+		));
+	}
+}
+
+/// The DLCs the install lacks, by their init scripts' names.
+fn missing_dlc() -> Vec<String> {
+	let engine = harness::open_install(Path::new(harness::STEAM_DATA_DIR)).expect("open install");
+	squirrel_bb::DLC_SCRIPTS
+		.iter()
+		.filter(|(_, id)| tactical_player::eval_i64(&engine, &format!("::hasDLC({id}) ? 1 : 0")).expect("hasDLC") != Some(1))
+		.map(|(script, _)| script.trim_start_matches("scripts/dlc/").to_string())
+		.collect()
 }

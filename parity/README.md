@@ -27,6 +27,11 @@ python3 parity/capture.py menu/math        # only the launch that contains this 
 python3 parity/capture.py ui_payloads/world
 ```
 
+The campaign goldens were captured with every DLC installed, and each DLC changes a new
+campaign, so on an install without one the campaign probes can't match: the test then
+fails naming the missing DLC, or skips those probes with `BB_ALLOW_SKIPS=1`. The menu
+probes run either way.
+
 Capturing runs the original game through bb-test (the `bb-test` submodule:
 `cargo build --release` there, then point `BB_TEST` at `target/release/bb-test`, or put
 it on PATH), which takes turns with the game, runs it hidden and muted, and puts the
