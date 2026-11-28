@@ -92,3 +92,24 @@ fn a_spawn_at_coordinates_past_32_bits_is_a_script_error() {
 	);
 	assert_eq!(engine.world_entities().count(), 0, "nothing was made");
 }
+
+/// One flag per footprint type is asked for; a footprint's type is 16 bits wide, so a
+/// count past 65536 is a script error.
+#[test]
+fn footprint_flags_are_counted_in_footprint_types() {
+	let engine = engine();
+	run(
+		&engine,
+		r#"
+		local at = createVec(0, 0);
+		assert(::World.getAllFootprintsAtPos(at, 26).len() == 26);
+		assert(::World.getAllFootprintsAtPos(at, -1).len() == 0);
+		assert(::World.getAllFootprintsAtPos(at, 65536).len() == 65536);
+		foreach (count in [65537, 1e18, ::Inf])
+		{
+			local error = ::raises(@() ::World.getAllFootprintsAtPos(at, count));
+			assert(error != null && error.find("flags asked for") != null);
+		}
+		"#,
+	);
+}

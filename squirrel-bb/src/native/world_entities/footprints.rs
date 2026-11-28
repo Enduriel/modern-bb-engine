@@ -34,6 +34,13 @@ const SPAWN_REACH: f32 = 3000.0;
 const FADE: f32 = 60.0;
 /// How close to the asked position a footprint counts (`getAllFootprintsAtPos`).
 const NEAR: f32 = 100.0;
+/// The most flags `getAllFootprintsAtPos` makes, one per footprint type: a footprint's
+/// type is 16 bits wide in the original (its save record's), so no footprint has a type
+/// past these (vanilla asks for `Const.World.FootprintsType.COUNT`, 26). A larger count
+/// is a script error. It can only be a script's slip, and the flags are an array of the
+/// asked length, so a count like 1e18 or infinity would be an allocation that ends the
+/// process.
+const MOST_TYPES: usize = 65536;
 /// A fresh footprint's opacity.
 const OPACITY: f32 = 0.8;
 
@@ -185,6 +192,14 @@ pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrong
 	let all_at_pos = {
 		let m = m.clone();
 		vm.make_closure(move |vm: &SQVM, Position(x, y): Position, count: Number| -> Result<SqStrongRef, String> {
+			// Not `count <= MOST_TYPES` negated: NaN counts as none, like a negative.
+			if count.0 > MOST_TYPES as f64 {
+				return Err(format!(
+					"getAllFootprintsAtPos: {} flags asked for, more than the {MOST_TYPES} footprint types",
+					count.0
+				));
+			}
+			let count = count.0.max(0.0) as usize;
 			let now = virtual_time(vm);
 			let (view, vision) = view_of(&m);
 			let found = {
@@ -192,7 +207,7 @@ pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrong
 				machine.footprints.expire(now);
 				machine
 					.footprints
-					.types_at((x as f32, y as f32), count.0.max(0.0) as usize, view, vision)
+					.types_at((x as f32, y as f32), count, view, vision)
 			};
 			let mut out = SqArray::new(vm);
 			for flag in found {
