@@ -28,26 +28,53 @@ use squirrel::{SQVM, SqArray, SqRef, SqStrongRef, SqTable};
 
 use crate::json::Json;
 
-/// How deep a value is followed before it's cut off as `null` (guards against cyclic
-/// tables; UI data is a few levels deep).
+/// How deep a value is followed before it's cut off as `null` (UI data is a few levels
+/// deep).
 const MAX_DEPTH: usize = 64;
 
 /// The JSON form of a retained Squirrel value; `None` for one JS can't hold (which
 /// reaches JS as `undefined`).
 pub fn strong_to_json(vm: &SQVM, value: &SqStrongRef) -> Option<Json> {
-	convert(&value.get_value::<SqRef>(vm)?, 0)
+	convert(&value.get_value::<SqRef>(vm)?, &mut Vec::new())
 }
 
 /// The JSON form of a Squirrel value (`null` for one JS can't hold).
 pub fn to_json(value: &SqRef) -> Json {
-	convert(value, 0).unwrap_or(Json::Null)
+	convert(value, &mut Vec::new()).unwrap_or(Json::Null)
 }
 
-/// The JSON form of a value, or `None` for one that doesn't cross.
-fn convert(value: &SqRef, depth: usize) -> Option<Json> {
-	if depth > MAX_DEPTH {
+/// The JSON form of a value, or `None` for one that doesn't cross. `inside` holds the
+/// tables and arrays on the way down to it ([`SqTable::identity`]): one of them met
+/// again is a value that holds itself, cut off there as `null`, as one nested too deep
+/// is. (Followed instead, a table holding itself twice is two to the depth's power of
+/// tables. `asyncCall`'s data never has one: the native refuses it. A `callSQ` method's
+/// return value is whatever the script made.) A table met again on another way down,
+/// without holding itself, crosses each time, as `JSON.stringify` writes it: a value
+/// whose every level holds the next one twice is still two to the depth's power of them.
+fn convert(value: &SqRef, inside: &mut Vec<usize>) -> Option<Json> {
+	if inside.len() > MAX_DEPTH {
 		return Some(Json::Null);
 	}
+	let identity = match value {
+		SqRef::Array(array) => Some(array.identity()),
+		SqRef::Table(table) => Some(table.identity()),
+		_ => None,
+	};
+	if let Some(identity) = identity {
+		if inside.contains(&identity) {
+			return Some(Json::Null);
+		}
+		inside.push(identity);
+	}
+	let json = convert_inside(value, inside);
+	if identity.is_some() {
+		inside.pop();
+	}
+	json
+}
+
+/// [`convert`] of a value whose own table or array, if it is one, is in `inside`.
+fn convert_inside(value: &SqRef, inside: &mut Vec<usize>) -> Option<Json> {
 	Some(match value {
 		SqRef::Null => Json::Null,
 		SqRef::Integer(n) => Json::Int(*n),
@@ -59,7 +86,7 @@ fn convert(value: &SqRef, depth: usize) -> Option<Json> {
 				.map(|i| {
 					array
 						.get_ref(i)
-						.and_then(|item| convert(&item, depth + 1))
+						.and_then(|item| convert(&item, inside))
 						.unwrap_or(Json::Null)
 				})
 				.collect(),
@@ -68,7 +95,7 @@ fn convert(value: &SqRef, depth: usize) -> Option<Json> {
 			table
 				.entries()
 				.into_iter()
-				.filter_map(|(key, value)| Some((text(&key)?, convert(&value, depth + 1)?)))
+				.filter_map(|(key, value)| Some((text(&key)?, convert(&value, inside)?)))
 				.collect(),
 		),
 		_ => return None,
@@ -180,6 +207,38 @@ mod tests {
 		.unwrap();
 		let json = strong_to_json(&vm, &global(&vm, "v")).unwrap();
 		assert_eq!(json.to_text(), r#"{"s":"kept"}"#);
+	}
+
+	/// A `callSQ` method may return a table that holds itself, more than once: each way
+	/// back is cut as `null`, so such a value no longer takes two to the depth's power
+	/// of steps. A table it only shares, without a way back, crosses each time.
+	#[test]
+	fn a_value_holding_itself_is_cut_where_it_comes_back() {
+		let vm = SQVM::new(1024);
+		vm.run_script(
+			r#"
+			::v <- { n = 1, list = [], inner = {} };
+			::v.a <- ::v;
+			::v.b <- ::v;
+			::v.list.push(::v.list);
+			::v.list.push(::v);
+			::v.inner.up <- ::v;
+			// The same table twice, without a way back, crosses twice.
+			local shared = { s = 2 };
+			::v.one <- shared;
+			::v.two <- shared;
+			"#,
+			"t",
+		)
+		.unwrap();
+		let json = to_json(&SqTable::root(&vm).get_ref("v").unwrap());
+		let field = |name: &str| json.get(name).map(Json::to_text).unwrap_or_default();
+		assert_eq!(field("n"), "1");
+		assert_eq!((field("a"), field("b")), ("null".to_string(), "null".to_string()));
+		assert_eq!(field("list"), "[null,null]");
+		assert_eq!(field("inner"), r#"{"up":null}"#);
+		assert_eq!((field("one"), field("two")), (r#"{"s":2}"#.to_string(), r#"{"s":2}"#.to_string()));
+		assert_eq!(strong_to_json(&vm, &global(&vm, "v")), Some(json));
 	}
 
 	#[test]

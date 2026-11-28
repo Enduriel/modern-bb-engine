@@ -112,6 +112,14 @@ impl<'vm> SqArray<'vm> {
 		self.len() == 0
 	}
 
+	/// Which array this is: the same number for every handle to one array, and another
+	/// for any other array alive at the same time. For telling whether a walk through
+	/// nested values has come back to an array it is inside (a cycle).
+	pub fn identity(&self) -> usize {
+		// SAFETY: the handle holds an array, whose union member is its pointer.
+		unsafe { self.obj._unVal.pArray as usize }
+	}
+
 	/// The element at `index` read as `T`, or `None` if out of range or not a
 	/// `T`. For a borrowed element type (e.g. `SqArray`) the returned handle
 	/// borrows the VM for `'vm`, not just the `&self` call.

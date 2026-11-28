@@ -98,6 +98,14 @@ impl<'vm> SqTable<'vm> {
 		self.len() == 0
 	}
 
+	/// Which table this is: the same number for every handle to one table, and another
+	/// for any other table alive at the same time. For telling whether a walk through
+	/// nested values has come back to a table it is inside (a cycle).
+	pub fn identity(&self) -> usize {
+		// SAFETY: the handle holds a table, whose union member is its pointer.
+		unsafe { self.obj._unVal.pTable as usize }
+	}
+
 	/// The value at `key` read as `V`, or `None` if absent or not a `V`. Follows
 	/// the delegate chain (like `t[key]` in a script), so an inherited key
 	/// resolves; the implicit root-table fallback is *not* applied.
