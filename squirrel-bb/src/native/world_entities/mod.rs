@@ -495,6 +495,12 @@ fn spawn(
 	r: i64,
 	occupy: bool,
 ) -> Result<SqStrongRef, String> {
+	// The original's integers are 32 bits wide, and so are its tile coordinates: ones
+	// beyond that have no counterpart there, and name no tile on any map. Refused
+	// before anything is made, they also keep the axial-to-square sums below in range.
+	if i32::try_from(q).is_err() || i32::try_from(r).is_err() {
+		return Err(format!("spawn: tile coordinates ({q}, {r}) are beyond the 32-bit range of tile coordinates"));
+	}
 	let id = machine.borrow().ids.next();
 	let (entity, idx) = create_entity(machine, vm, path, id, q, r)?;
 	// A location goes in the scene's details layer, a party in its entities layer

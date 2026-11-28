@@ -73,3 +73,22 @@ fn a_position_at_infinity_is_over_a_tile_at_the_map_s_edge() {
 		"#,
 	);
 }
+
+/// The original's integers are 32 bits wide, so its tile coordinates are; ours are 64.
+#[test]
+fn a_spawn_at_coordinates_past_32_bits_is_a_script_error() {
+	let engine = engine();
+	run(
+		&engine,
+		r#"
+		local huge = 0x7FFFFFFFFFFFFFFF;
+		foreach (name in ["spawnEntity", "spawnLocation"])
+			foreach (at in [[huge, huge], [2, huge], [-huge - 1, 0], [0, -huge - 1], [0x80000000, 0]])
+			{
+				local error = ::raises(@() ::World[name](::Party, at[0], at[1]));
+				assert(error != null && error.find("32-bit") != null);
+			}
+		"#,
+	);
+	assert_eq!(engine.world_entities().count(), 0, "nothing was made");
+}
