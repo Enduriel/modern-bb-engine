@@ -613,6 +613,41 @@ fn the_first_start_on_x11_switches_no_mode() {
 	assert_eq!(png_size(&shot), (1920, 1080));
 }
 
+/// On X11, fullscreen in a size that isn't the desktop's takes the monitor in a mode of
+/// that size, and bb puts the desktop's mode back as it ends (the X server keeps a
+/// mode after the program that set it): when the game quits, and when its start fails
+/// once the window is up. What the test can see is that bb asks for it: gamescope's
+/// Xwayland shows a mode set by a program to that program only.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_desktops_mode_is_put_back_after_exclusive_fullscreen_on_x11() {
+	let dir = run_dir("x11_exclusive");
+	let (settings, shot) = (dir.join("settings.cfg"), dir.join("shot.png"));
+	std::fs::write(&settings, "video.width = 1280\nvideo.height = 720\nvideo.fullscreen = true\n").expect("the settings");
+	let args = ["--new-campaign", "--settings", settings.to_str().unwrap(), "--shot", "20", shot.to_str().unwrap()];
+	let Some(run) = run_bb_with(&dir, (1920, 1080), &args, &[ON_X11]) else { return };
+	assert_eq!(run.status, "0", "{}", run.stderr);
+	assert!(run.stderr.contains("video: 1280x720 Exclusive("), "{}", run.stderr);
+	let back = "video: the monitor is back in the desktop's mode";
+	assert!(run.stderr.contains(back), "{}", run.stderr);
+	// A start that fails with the window up.
+	let mods = broken_mods(&dir);
+	let args = ["--settings", settings.to_str().unwrap(), "--mods-dir", mods.to_str().unwrap()];
+	let Some(run) = run_bb_with(&dir, (1920, 1080), &args, &[ON_X11]) else { return };
+	assert_eq!(run.status, "1", "{}", run.stderr);
+	assert!(run.stderr.contains("Battle Brothers couldn't start") && run.stderr.contains(back), "{}", run.stderr);
+}
+
+/// A mods folder (in the run's folder) whose one zip isn't one, as a download cut short:
+/// the game's files don't open, so the start fails once the window is up.
+#[cfg(target_os = "linux")]
+fn broken_mods(dir: &Path) -> PathBuf {
+	let mods = dir.join("mods");
+	std::fs::create_dir_all(&mods).expect("the mods folder");
+	std::fs::write(mods.join("mod_cut_short.zip"), b"PK\x03\x04 and then nothing").expect("the broken zip");
+	mods
+}
+
 /// A game that starts borderless over the monitor, with VSync off (a settings file
 /// asking for both; the first run after a restart once hung there, after the swapchain
 /// was made again for the borderless window), draws its frames and ends.

@@ -166,3 +166,15 @@ pub fn apply(window: &Window, placement: Placement, monitor: &Monitor, size: (u3
 		}
 	}
 }
+
+/// Put the monitor back in the desktop's mode if the game has it in one of its own
+/// (exclusive fullscreen, on X11). The X server keeps a mode a program set once the
+/// program is gone, and winit puts the desktop's back only as a window leaves exclusive
+/// fullscreen, not as it is destroyed or the process ends: without this the player's
+/// desktop stayed in the game's resolution and refresh rate after the game.
+pub fn restore_desktop(window: &Window) {
+	if matches!(window.fullscreen(), Some(Fullscreen::Exclusive(_))) {
+		window.set_fullscreen(None);
+		eprintln!("video: the monitor is back in the desktop's mode");
+	}
+}

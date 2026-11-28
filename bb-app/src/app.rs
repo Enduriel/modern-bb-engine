@@ -80,11 +80,10 @@ pub struct Options {
 	pub memory_snapshot_v8: bool,
 }
 
-/// Everything that exists once the window does.
 /// The window and its surface while the game starts on them. A start that fails leaves
 /// both to the process's end, as [`Running::close`] does and for the same reason: under
 /// gamescope's Vulkan layer, dropping them crashed in libwayland (seen when a machine's GPU
-/// couldn't paint the UI page).
+/// couldn't paint the UI page). The monitor goes back to the desktop's mode first.
 struct Unfinished(Option<(Arc<Window>, wgpu::Surface<'static>)>);
 
 impl Unfinished {
@@ -101,6 +100,9 @@ impl Unfinished {
 
 impl Drop for Unfinished {
 	fn drop(&mut self) {
+		if let Some((window, _)) = &self.0 {
+			window_mode::restore_desktop(window);
+		}
 		std::mem::forget(self.0.take());
 	}
 }
@@ -579,11 +581,13 @@ impl Running {
 	/// `wl_surface.destroy` among the swapchain's teardown, then winit's
 	/// `xdg_toplevel.destroy`), and the window's teardown then crashes on the freed
 	/// object in libwayland. The window can't go first: the surface must not outlive it.
+	/// A monitor the game had in a mode of its own goes back to the desktop's first.
 	fn close(self) {
 		if let Some(usage) = self.game.texture_usage() {
 			report_usage(&usage, &self.game.renderer_memory());
 		}
 		let Running { window, surface, game, .. } = self;
+		window_mode::restore_desktop(&window);
 		drop(game);
 		std::mem::forget(surface);
 		std::mem::forget(window);
