@@ -139,3 +139,30 @@ fn a_z_offset_past_32_bits_is_a_script_error() {
 	// The scene a renderer reads adds the offset to the entity's key.
 	let _ = engine.world_scene();
 }
+
+/// Tile coordinates up to the integer limits are on no map: the lookups say so.
+#[test]
+fn tile_lookups_far_off_the_map_find_no_tile() {
+	let engine = engine();
+	run(
+		&engine,
+		r#"
+		local huge = 0x7FFFFFFFFFFFFFFF;
+		foreach (c in [[huge, huge], [2, huge], [-huge - 1, -huge - 1], [-3, -huge - 1], [huge, -huge - 1]])
+		{
+			assert(::World.getTile(c[0], c[1]) == null);
+			assert(!::World.isValidTile(c[0], c[1]));
+			assert(!::World.isValidTileSquare(c[0], c[1]));
+			::raises(@() ::World.getTileSquare(c[0], c[1]));
+			::World.tileToWorld(c[0], c[1]);
+			// A `vec2i` a script wrote such numbers into.
+			local coords = ::World.getTileSquare(3, 3).Coords;
+			coords.X = c[0];
+			coords.Y = c[1];
+			assert(::World.getTile(coords) == null);
+			::World.tileToWorld(coords);
+			assert(::raises(@() ::World.spawnEntity(::Party, coords)) != null);
+		}
+		"#,
+	);
+}

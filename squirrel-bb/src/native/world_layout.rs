@@ -15,6 +15,13 @@ pub(crate) fn tile_pos(col: i64, row: i64) -> (f64, f64) {
 	(x, y)
 }
 
+/// The square row of axial tile `(q, r)`, for coordinates as a script hands them: any
+/// integers. Near the integer limits the sum saturates, to a row no map has (a map's
+/// rows are counted in 32 bits at most), so a lookup finds no tile there.
+pub(crate) fn square_row(q: i64, r: i64) -> i64 {
+	r.saturating_add(q / 2)
+}
+
 /// The column or row a pixel offset divided by the tile spacing falls in. The
 /// original's tile coordinates are 32-bit integers, so that is the range a position
 /// can name: one farther out (an infinite one, say) is in the last column or row of

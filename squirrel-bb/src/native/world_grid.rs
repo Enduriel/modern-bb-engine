@@ -165,7 +165,7 @@ impl PathData {
 
 	/// The tile id of axial tile coordinates (a `vec2i`), if on the map.
 	fn tile_of(&self, TileCoords(q, r): TileCoords) -> Option<usize> {
-		self.grid.borrow().idx(q, r + q / 2)
+		self.grid.borrow().idx(q, world_layout::square_row(q, r))
 	}
 }
 
@@ -506,13 +506,13 @@ impl WorldGrid {
 		let get_tile_1 = {
 			let g = self.grid.clone();
 			vm.make_closure(move |TileCoords(q, r): TileCoords| -> Option<NewInstance<TileHandle>> {
-				tile_new(&g, q, r + q / 2) // axial -> square
+				tile_new(&g, q, world_layout::square_row(q, r))
 			})
 		};
 		let get_tile_2 = {
 			let g = self.grid.clone();
 			vm.make_closure(move |q: i64, r: i64| -> Option<NewInstance<TileHandle>> {
-				tile_new(&g, q, r + q / 2) // axial -> square
+				tile_new(&g, q, world_layout::square_row(q, r))
 			})
 		};
 		let get_tile_dispatch = make_dispatcher(vm, "getTile");
@@ -525,7 +525,7 @@ impl WorldGrid {
 		let is_valid_tile = {
 			let g = self.grid.clone();
 			vm.make_closure(move |q: i64, r: i64| -> bool {
-				g.borrow().idx(q, r + q / 2).is_some()
+				g.borrow().idx(q, world_layout::square_row(q, r)).is_some()
 			})
 		};
 		let num_of_type = {
@@ -1204,7 +1204,7 @@ fn make_detail(t: &TileHandle, vm: &SQVM, mut data: DetailData, random_flip: boo
 /// pixels, as a vector.
 fn tile_to_world_overloads(vm: &mut SQVM, grid: &Rc<RefCell<GridState>>) -> Vec<(String, SqStrongRef)> {
 	fn centre(grid: &RefCell<GridState>, vm: &SQVM, q: i64, r: i64) -> Result<Option<SqStrongRef>, String> {
-		let (x, y) = world_layout::tile_pos(q, r + q / 2);
+		let (x, y) = world_layout::tile_pos(q, world_layout::square_row(q, r));
 		// No script runs while the vector is made, so the borrow can't be observed.
 		if let Some(vec2f) = grid.borrow().vec2f.as_ref() {
 			return Ok(Some(vec2f.instantiate(vm, super::vec::Vec2f { x, y })));
