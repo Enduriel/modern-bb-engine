@@ -32,10 +32,13 @@ fn projectile_ms(from: (f64, f64), to: (f64, f64), time_scale: f32) -> i64 {
 	(flight_time(from, to, time_scale) * 1000.0) as i64
 }
 
-/// A tile's position and index.
-fn tile_of(t: &TileHandle) -> ((f32, f32), usize) {
-	let (x, y) = t.grid.borrow().tiles[t.id].world_pos();
-	((x as f32, y as f32), t.id)
+/// A tile's position and index, or the error `native` raises for a tile of a map that no
+/// longer exists.
+fn tile_of(t: &TileHandle, native: &str) -> Result<((f32, f32), usize), String> {
+	let g = t.grid.borrow();
+	let id = t.id_in(&g, native)?;
+	let (x, y) = g.tiles[id].world_pos();
+	Ok(((x as f32, y as f32), id))
 }
 
 
@@ -58,12 +61,14 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 			      fade_in: f64,
 			      stay: f64,
 			      fade_out: f64,
-			      movement: Position| {
-				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
-				let ((x, y), id) = tile_of(&tile.0);
+			      movement: Position|
+			      -> Result<(), String> {
+				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return Ok(()) };
+				let ((x, y), id) = tile_of(&tile.0, "Tactical.spawnIconEffect")?;
 				let phases = crate::native::battle_effects::Phases { fade_in: fade_in as f32, stay: stay as f32, fade_out: fade_out as f32 };
 				let pos = (x + offset_x as f32, y + offset_y as f32);
 				effects.borrow_mut().spawn_icon(brush, id, pos, scale as f32, phases, movement.f32(), virtual_time(vm));
+				Ok(())
 			},
 		)
 	};
@@ -83,23 +88,26 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 			      movement: Position,
 			      switch_ms: f64,
 			      movement_after: Position,
-			      _in_front: bool| {
-				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
-				let ((x, y), _) = tile_of(&tile.0);
+			      _in_front: bool|
+			      -> Result<(), String> {
+				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return Ok(()) };
+				let ((x, y), _) = tile_of(&tile.0, "Tactical.spawnAttackEffect")?;
 				let phases = crate::native::battle_effects::Phases { fade_in: fade_in as f32, stay: stay as f32, fade_out: fade_out as f32 };
 				let pos = (x + offset_x as f32, y + offset_y as f32);
 				let moves = [movement.f32(), movement_after.f32()];
 				effects.borrow_mut().spawn_attack(brush, pos, phases, moves, switch_ms as f32, virtual_time(vm));
+				Ok(())
 			},
 		)
 	};
 	// spawnPoolEffect(brush, tile, alpha, scale, flags)
 	let pool = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, alpha: f64, scale: f64, flags: i64| {
-			let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
-			let (_, id) = tile_of(&tile.0);
+		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, alpha: f64, scale: f64, flags: i64| -> Result<(), String> {
+			let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return Ok(()) };
+			let (_, id) = tile_of(&tile.0, "Tactical.spawnPoolEffect")?;
 			effects.borrow_mut().spawn_pool(id, brush, alpha as f32, scale as f32, flags, virtual_time(vm));
+			Ok(())
 		})
 	};
 	// spawnSpriteEffect(brush, color, tile, offsetX, offsetY, scaleFrom, scaleTo, hold,
@@ -117,9 +125,10 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 			      scale_to: f64,
 			      hold: f64,
 			      fade_in: f64,
-			      fade_out: f64| {
+			      fade_out: f64|
+			      -> Result<Option<SqStrongRef>, String> {
 				if let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) {
-					let ((x, y), _) = tile_of(&tile.0);
+					let ((x, y), _) = tile_of(&tile.0, "Tactical.spawnSpriteEffect")?;
 					let effect = crate::native::battle_effects::SpriteEffect::new(
 						brush,
 						(x + offset_x as f32, y + offset_y as f32),
@@ -132,7 +141,7 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 					);
 					effects.borrow_mut().spawn_sprite(effect);
 				}
-				sprite(&m, vm)
+				Ok(sprite(&m, vm))
 			},
 		)
 	};
@@ -140,7 +149,7 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 	// (brush names), which the script colours; the head flies off with them.
 	let head_effect = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, layers: SqArray, offset: Position, rotation: f64, pool: String| -> SqStrongRef {
+		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, layers: SqArray, offset: Position, rotation: f64, pool: String| -> Result<SqStrongRef, String> {
 			let offset = offset.f32();
 			let rotation = rotation as f32;
 			let (class, sprites) = {
@@ -163,7 +172,7 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 			}
 			let effects = m.borrow().effects.clone();
 			if let Some(effects) = effects {
-				let ((x, y), id) = tile_of(&tile.0);
+				let ((x, y), id) = tile_of(&tile.0, "Tactical.spawnHeadEffect")?;
 				let pool = Some(pool).filter(|p| brush_speed(&m, p).is_some());
 				// Where it lands, and the mark it leaves there (see `heads`), before the
 				// effects are borrowed: having to land at home clears the tile's heads.
@@ -174,16 +183,16 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 				let head = Head::new(&rng, id, (x, y), land, handles, pool, offset, rotation, virtual_time(vm));
 				effects.borrow_mut().spawn_head(head);
 			}
-			out.to_strong()
+			Ok(out.to_strong())
 		})
 	};
 	// spawnProjectileEffect(brush, from, to, scale, timeScale, rotated, flip) -> ms.
 	let projectile = {
 		let m = m.clone();
 		vm.make_closure(
-			move |vm: &SQVM, brush: String, from: Native<TileHandle>, to: Native<TileHandle>, scale: Number, time_scale: Number, rotated: bool, flip: bool| -> i64 {
-				let ((fx, fy), _) = tile_of(&from.0);
-				let ((tx, ty), _) = tile_of(&to.0);
+			move |vm: &SQVM, brush: String, from: Native<TileHandle>, to: Native<TileHandle>, scale: Number, time_scale: Number, rotated: bool, flip: bool| -> Result<i64, String> {
+				let ((fx, fy), _) = tile_of(&from.0, "Tactical.spawnProjectileEffect")?;
+				let ((tx, ty), _) = tile_of(&to.0, "Tactical.spawnProjectileEffect")?;
 				let ms = projectile_ms((f64::from(fx), f64::from(fy)), (f64::from(tx), f64::from(ty)), time_scale.0 as f32);
 				if let (Some(speed), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) {
 					let projectile = Projectile::new(
@@ -199,7 +208,7 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 					);
 					effects.borrow_mut().spawn_projectile(projectile);
 				}
-				ms
+				Ok(ms)
 			},
 		)
 	};

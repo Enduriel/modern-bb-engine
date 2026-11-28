@@ -64,11 +64,9 @@ pub(crate) fn landing_tile(grid: &Grid, vm: &SQVM, from: usize, rand: impl FnOnc
 			.collect()
 	};
 	if free.is_empty() {
-		let tile = TileHandle {
-			grid: grid.clone(),
-			id: from,
-		};
-		clear_tile(&tile, vm, Some(SEVERED_HEAD));
+		let tile = TileHandle::live(grid, from);
+		// A tile of the live map (`from`): the clear can't fail.
+		let _ = clear_tile(&tile, vm, Some(SEVERED_HEAD));
 		let props = grid.borrow().tiles[from].properties.clone();
 		if let Some(mut flags) = props.and_then(|p| p.get_member::<SqStrongRef>(vm, "Flags")).and_then(|f| f.as_table(vm)) {
 			flags.remove(HEAD_SPAWNED);
@@ -80,10 +78,7 @@ pub(crate) fn landing_tile(grid: &Grid, vm: &SQVM, from: usize, rand: impl FnOnc
 
 /// Mark tile `id` as holding a head.
 pub(crate) fn mark_head(grid: &Grid, vm: &SQVM, id: usize) {
-	let tile = TileHandle {
-		grid: grid.clone(),
-		id,
-	};
+	let tile = TileHandle::live(grid, id);
 	if let Some(mut flags) = props_flags(&tile, vm).and_then(|f| f.as_table(vm)) {
 		flags.set(HEAD_SPAWNED, true);
 	}
@@ -91,7 +86,7 @@ pub(crate) fn mark_head(grid: &Grid, vm: &SQVM, id: usize) {
 
 /// Tile `t`'s `Properties.Flags` (making its `Properties` if need be).
 fn props_flags(t: &TileHandle, vm: &SQVM) -> Option<SqStrongRef> {
-	properties(t, vm).get_member::<SqStrongRef>(vm, "Flags")
+	properties(t, vm).ok()?.get_member::<SqStrongRef>(vm, "Flags")
 }
 
 #[cfg(test)]
@@ -135,7 +130,7 @@ mod tests {
 			c.to_strong()
 		};
 		for (tile, attached) in [(around[3], true), (around[4], false)] {
-			let t = TileHandle { grid: g.clone(), id: tile };
+			let t = TileHandle::live(&g, tile);
 			let mut flags = props_flags(&t, &vm).and_then(|f| f.as_table(&vm)).unwrap();
 			flags.set("Corpse", corpse(attached));
 		}

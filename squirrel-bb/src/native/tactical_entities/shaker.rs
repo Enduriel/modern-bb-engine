@@ -129,7 +129,7 @@ pub(super) fn build_class(vm: &mut SQVM) -> squirrel::SqClass<ShakerHandle> {
 					layers: Vec::new(),
 					recover: 1.0,
 				};
-				shake(&s.0, vm, &entity, tile.0.id, args)
+				shake(&s.0, vm, &entity, tile.0.id("TacticalShaker.shake")?, args)
 			},
 		)
 		.method(
@@ -155,7 +155,7 @@ pub(super) fn build_class(vm: &mut SQVM) -> squirrel::SqClass<ShakerHandle> {
 					layers: layers.iter::<String>().collect(),
 					recover: recover.0 as f32,
 				};
-				shake(&s.0, vm, &entity, tile.0.id, args)
+				shake(&s.0, vm, &entity, tile.0.id("TacticalShaker.shake")?, args)
 			},
 		)
 		.native_method("shake", {

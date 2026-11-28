@@ -33,6 +33,7 @@ use std::rc::Rc;
 use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable, StackArgs, This, Truncating, Variadic};
 
 use crate::native::TacticalGrid;
+use crate::native::map_epoch::MapEpoch;
 use crate::native::overload::{Overload, overload_key};
 use crate::native::entity_arg::Actor;
 use crate::native::tactical_entities::Units;
@@ -50,6 +51,9 @@ struct NavState {
 	teleports: Vec<teleport::Teleport>,
 	settings: Rc<RefCell<NavSettings>>,
 	path: Vec<Step>,
+	/// The map the path and its footsteps were made on (see `map_epoch`): on another,
+	/// they are dropped before use.
+	path_epoch: MapEpoch,
 	settings_class: Option<SqClass<SettingsHandle>>,
 	/// The one `Tactical.getNavigator()` instance.
 	instance: Option<SqStrongRef>,
@@ -86,6 +90,17 @@ impl NavState {
 		}));
 	}
 
+	/// Drop the path and its footsteps if the map they were made on no longer exists
+	/// (cleared, resized or loaded since): their tile indices belong to it.
+	fn forget_stale_path(&mut self) {
+		let live = self.grid.borrow().epoch;
+		if self.path_epoch != live {
+			self.path.clear();
+			self.markers.clear();
+			self.path_epoch = live;
+		}
+	}
+
 	/// The tile a placed unit stands on.
 	fn unit_tile(&self, entity: &Actor) -> Option<usize> {
 		self.units.info(entity.identity)?.tile
@@ -109,6 +124,7 @@ impl TacticalNavigator {
 				travel: None,
 				settings: Rc::new(RefCell::new(NavSettings::default())),
 				path: Vec::new(),
+				path_epoch: MapEpoch::default(),
 				settings_class: None,
 				instance: None,
 				teleports: Vec::new(),
@@ -121,6 +137,7 @@ impl TacticalNavigator {
 
 	/// The path's footsteps as drawn now.
 	pub(crate) fn scene_path(&self) -> Vec<crate::scene::tactical::ScenePathStep> {
+		self.state.borrow_mut().forget_stale_path();
 		visual::scene(&self.state.borrow())
 	}
 
@@ -267,7 +284,11 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 	ClassBuilder::<NavHandle>::new("TacticalNavigator")
 		// The current path's steps (probed: `findPath`, `clipPathToDistance`,
 		// `popLastWaypoint` and `clearPath` all keep it current; 0 after a failed search).
-		.property_ro("NumPathWaypoints", |n: &NavHandle| n.0.borrow().path.len() as i64)
+		.property_ro("NumPathWaypoints", |n: &NavHandle| {
+			let mut st = n.0.borrow_mut();
+			st.forget_stale_path();
+			st.path.len() as i64
+		})
 		.method("createSettings", |n: &mut NavHandle, vm: &SQVM| -> Option<SqStrongRef> {
 			let st = n.0.borrow();
 			*st.settings.borrow_mut() = NavSettings::default();
@@ -276,13 +297,19 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		.method("getLastSettings", |n: &mut NavHandle, vm: &SQVM| -> Option<SqStrongRef> { n.0.borrow().settings_handle(vm) })
 		.method(
 			"findPath",
-			|n: &mut NavHandle, from: Native<TileHandle>, to: Native<TileHandle>, s: Native<SettingsHandle>, within: i64| -> bool {
+			|n: &mut NavHandle, from: Native<TileHandle>, to: Native<TileHandle>, s: Native<SettingsHandle>, within: i64| -> Result<bool, String> {
+				const NAME: &str = "TacticalNavigator.findPath";
 				let mut st = n.0.borrow_mut();
+				let (from, to, epoch) = {
+					let g = st.grid.borrow();
+					(from.0.id_in(&g, NAME)?, to.0.id_in(&g, NAME)?, g.epoch)
+				};
 				// The original refuses (keeping the path) while a unit is moving.
 				if st.travel.is_some() {
-					return false;
+					return Ok(false);
 				}
 				st.path.clear();
+				st.path_epoch = epoch;
 				let mut occupants = std::mem::take(&mut st.occupant_buf);
 				st.occupants_into(&mut occupants);
 				let settings = s.0.0.borrow().clone();
@@ -293,32 +320,38 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 						occupant: &occupants,
 						settings: &settings,
 					};
-					pathfind::find_path(&q, from.0.id, to.0.id, within as i32)
+					pathfind::find_path(&q, from, to, within as i32)
 				};
 				st.occupant_buf = occupants;
 				match path {
 					Some(p) => {
 						st.path = p;
-						true
+						Ok(true)
 					}
-					None => false,
+					None => Ok(false),
 				}
 			},
 		)
 		.method("clearPath", |n: &mut NavHandle| n.0.borrow_mut().path.clear())
 		.method("popLastWaypoint", |n: &mut NavHandle| {
-			n.0.borrow_mut().path.pop();
+			let mut st = n.0.borrow_mut();
+			st.forget_stale_path();
+			st.path.pop();
 		})
 		// Keep the leading steps within `d` of `tile`; cut from the first one beyond.
-		.method("clipPathToDistance", |n: &mut NavHandle, tile: Native<TileHandle>, d: i64| {
+		.method("clipPathToDistance", |n: &mut NavHandle, tile: Native<TileHandle>, d: i64| -> Result<(), String> {
 			let st = &mut *n.0.borrow_mut();
-			pathfind::clip_to_distance(&st.grid.borrow(), &mut st.path, tile.0.id, d);
+			st.forget_stale_path();
+			let g = st.grid.borrow();
+			pathfind::clip_to_distance(&g, &mut st.path, tile.0.id_in(&g, "TacticalNavigator.clipPathToDistance")?, d);
+			Ok(())
 		})
 		.method(
 			"getCostForPath",
 			|n: &mut NavHandle, vm: &SQVM, entity: Actor, s: Native<SettingsHandle>, ap: i64, fatigue: Truncating| -> SqStrongRef {
 				// Vanilla's AI passes a float fatigue budget, taken truncated.
 				let fatigue = fatigue.0;
+				n.0.borrow_mut().forget_stale_path();
 				let st = n.0.borrow();
 				let Some(from) = st.unit_tile(&entity) else { return empty_cost(vm) };
 				if st.path.is_empty() {
@@ -344,8 +377,9 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		)
 		.method(
 			&overload_key("getTurnsRequiredForPath", 5),
-			|n: &mut NavHandle, entity: Actor, s: Native<SettingsHandle>, ap: Truncating, tile: Native<TileHandle>, faction: i64| -> f64 {
-				turns_required(n, &entity, &s.0, ap.0, Some((tile.0.id, faction)))
+			|n: &mut NavHandle, entity: Actor, s: Native<SettingsHandle>, ap: Truncating, tile: Native<TileHandle>, faction: i64| -> Result<f64, String> {
+				let tile = tile.0.id("TacticalNavigator.getTurnsRequiredForPath")?;
+				Ok(turns_required(n, &entity, &s.0, ap.0, Some((tile, faction))))
 			},
 		)
 		.native_method("getTurnsRequiredForPath", {
@@ -358,7 +392,11 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 			let st = n.0.borrow();
 			st.travel.is_some() || st.teleports.iter().any(|t| t.identity == entity.identity)
 		})
-		.property_ro("HasValidPath", |n: &NavHandle| !n.0.borrow().path.is_empty())
+		.property_ro("HasValidPath", |n: &NavHandle| {
+			let mut st = n.0.borrow_mut();
+			st.forget_stale_path();
+			!st.path.is_empty()
+		})
 		.property_ro("IsTravelling", |n: &NavHandle| {
 			let st = n.0.borrow();
 			st.travel.is_some() || !st.teleports.is_empty()
@@ -372,7 +410,8 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		.method(
 			&overload_key("teleport", 5),
 			|n: &mut NavHandle, vm: &SQVM, entity: Actor, dest: Native<TileHandle>, on_done: Option<SqStrongRef>, tag: Retained, fades: bool| {
-				let args = TeleportArgs { entity, dest: dest.0.id, on_done, tag: tag.0, fades, speed: 1.0 };
+				let dest = dest.0.id("TacticalNavigator.teleport")?;
+				let args = TeleportArgs { entity, dest, on_done, tag: tag.0, fades, speed: 1.0 };
 				teleport::teleport(&n.0, vm, args)
 			},
 		)
@@ -386,7 +425,8 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 			 tag: Retained,
 			 fades: bool,
 			 speed: Number| {
-				let args = TeleportArgs { entity, dest: dest.0.id, on_done, tag: tag.0, fades, speed: speed.0 as f32 };
+				let dest = dest.0.id("TacticalNavigator.teleport")?;
+				let args = TeleportArgs { entity, dest, on_done, tag: tag.0, fades, speed: speed.0 as f32 };
 				teleport::teleport(&n.0, vm, args)
 			},
 		)
@@ -408,6 +448,7 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 			"buildVisualisation",
 			|n: &mut NavHandle, entity: Actor, _settings: Native<SettingsHandle>, ap: Number, fatigue: Number| {
 				let mut st = n.0.borrow_mut();
+				st.forget_stale_path();
 				st.markers.clear();
 				if let Some(start) = st.unit_tile(&entity) {
 					visual::build(&mut st, start, ap.0 as i64, fatigue.0 as i64);
@@ -423,6 +464,7 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 /// `getTurnsRequiredForPath` with 3 or 5 arguments (see the overloads above); `target` is
 /// the 5-argument form's tile and faction.
 fn turns_required(n: &NavHandle, entity: &Actor, settings: &SettingsHandle, ap: i64, target: Option<(usize, i64)>) -> f64 {
+	n.0.borrow_mut().forget_stale_path();
 	let st = n.0.borrow();
 	let settings = settings.0.borrow().clone();
 	let Some(from) = st.unit_tile(entity) else { return 0.0 };

@@ -159,7 +159,8 @@ pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> 
 		return going;
 	}
 	let (grid, path) = {
-		let st = nav.borrow();
+		let mut st = nav.borrow_mut();
+		st.forget_stale_path();
 		(st.grid.clone(), st.path.clone())
 	};
 	if path.is_empty() {

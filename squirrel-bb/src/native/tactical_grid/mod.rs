@@ -35,6 +35,7 @@ use squirrel::{Number, SQVM, SqClass, SqStrongRef, SqTable};
 use crate::native::vec::{Position, TileCoords};
 
 use crate::module::FileReader;
+use crate::native::map_epoch::MapEpoch;
 use crate::native::moving_sprites::Moving;
 use crate::native::sprite_class::SpriteState;
 use crate::native::{EngineRng, Sprites};
@@ -128,6 +129,9 @@ pub(crate) struct TacticalGridState {
 	pub width: i64,
 	pub height: i64,
 	pub tiles: Vec<TacticalTileData>,
+	/// Moves on whenever the tiles are replaced, leaving the handles to the old ones
+	/// stale (see `map_epoch`).
+	pub epoch: MapEpoch,
 	/// The current vision update's stamp (`IsVisibleForEntity` compares against it).
 	pub vis_stamp: u32,
 	class: Option<SqClass<TileHandle>>,
@@ -162,6 +166,7 @@ impl TacticalGridState {
 			width: 0,
 			height: 0,
 			tiles: Vec::new(),
+			epoch: MapEpoch::default(),
 			vis_stamp: 0,
 			class: None,
 			detail_class: None,
@@ -301,6 +306,7 @@ impl TacticalGridState {
 	}
 
 	fn reset(&mut self, w: i64, h: i64) {
+		self.epoch.advance();
 		self.width = w.max(0);
 		self.height = h.max(0);
 		self.tiles = (0..self.width * self.height)
@@ -429,16 +435,20 @@ pub(crate) fn hex_distance_to(a: &TacticalTileData, q: i64, r: i64) -> i64 {
 	(dq.abs() + dr.abs() + (dq + dr).abs()) / 2
 }
 
-/// Mint a script handle for tile `id`.
+/// Mint a script handle for tile `id` of the live map.
 pub(crate) fn tile_handle(grid: &Grid, vm: &SQVM, id: usize) -> Option<SqStrongRef> {
-	let class = grid.borrow().class.clone()?;
-	Some(class.instantiate(vm, TileHandle { grid: grid.clone(), id }))
+	let (class, handle) = {
+		let g = grid.borrow();
+		(g.class.clone()?, TileHandle::new(grid, &g, id))
+	};
+	Some(class.instantiate(vm, handle))
 }
 
-/// The tile id behind a script tile handle, or `None` if `value` isn't one.
-pub(crate) fn tile_id_of(grid: &Grid, vm: &SQVM, value: &SqStrongRef) -> Option<usize> {
+/// The tile id behind a script tile handle: `None` if `value` isn't one, the error
+/// `native` raises if it is a tile of a map that no longer exists.
+pub(crate) fn tile_id_of(grid: &Grid, vm: &SQVM, value: &SqStrongRef, native: &str) -> Option<Result<usize, String>> {
 	let class = grid.borrow().class.clone()?;
-	class.with_payload(vm, value, |t| t.id)
+	class.with_payload(vm, value, |t| t.id(native))
 }
 
 /// Tile coordinates as scripts get them: a `vec2i`, as in the original. On a map the

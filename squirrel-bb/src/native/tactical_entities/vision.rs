@@ -76,7 +76,7 @@ pub(super) fn unit_natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqS
 		let m = m.clone();
 		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, vision: i64, faction: i64| -> Result<(), String> {
 			let grid = m.borrow().grid.clone().ok_or("updateVisibility: no battle map")?;
-			let from = tile.0.id;
+			let from = tile.0.id("updateVisibility")?;
 			let mut occ = occupants(&m);
 			let sightings = grid.borrow_mut().update_visibility(&mut occ, from, vision, faction);
 			let viewer = m.borrow().record(vm.this_identity()).map(|r| r.entity.clone());

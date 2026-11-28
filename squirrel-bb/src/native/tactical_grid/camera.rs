@@ -259,36 +259,39 @@ pub(super) fn build_class(vm: &mut SQVM, grid: &Grid) -> SqClass<CameraHandle> {
 			let level = highest_level(&c.0.borrow());
 			c.0.borrow_mut().camera.level = level;
 		})
-		.method("getBestLevelForTile", |c: &mut CameraHandle, vm: &SQVM, tile: Native<TileHandle>| -> i64 {
+		.method("getBestLevelForTile", |c: &mut CameraHandle, vm: &SQVM, tile: Native<TileHandle>| -> Result<i64, String> {
 			let g = c.0.borrow();
+			let id = tile.0.id_in(&g, "TacticalCamera.getBestLevelForTile")?;
 			let current = g.camera.level;
 			if !adjusts_level(vm) {
-				return current;
+				return Ok(current);
 			}
-			best_level(&g, tile.0.id, current)
+			Ok(best_level(&g, id, current))
 		})
 		// Instant, it's always where it's asked to be; gliding, as the original.
 		.method("isCenteredOn", |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| {
 			let target = entity_pos(vm, &entity);
 			centred(&c.0.borrow().camera, target, CENTRED_ON_ENTITY)
 		})
-		.method("isCenteredOnTile", |c: &mut CameraHandle, tile: Native<TileHandle>| {
+		.method("isCenteredOnTile", |c: &mut CameraHandle, tile: Native<TileHandle>| -> Result<bool, String> {
 			let g = c.0.borrow();
-			let target = tile_pos(&g, &tile);
-			centred(&g.camera, target, CENTRED_ON_TILE)
+			let target = tile_pos(&g, &tile, "TacticalCamera.isCenteredOnTile")?;
+			Ok(centred(&g.camera, target, CENTRED_ON_TILE))
 		})
 		.method("isMoving", |c: &mut CameraHandle| c.0.borrow().camera.glide.as_ref().is_some_and(Camera::is_moving))
-		.method("isMovingToTile", |c: &mut CameraHandle, tile: Native<TileHandle>| {
+		.method("isMovingToTile", |c: &mut CameraHandle, tile: Native<TileHandle>| -> Result<bool, String> {
 			let g = c.0.borrow();
-			let Some(glide) = g.camera.glide.as_ref() else { return false };
-			tile_pos(&g, &tile).is_some_and(|p| glide.target() == (p.0 as f32, p.1 as f32))
+			let p = tile_pos(&g, &tile, "TacticalCamera.isMovingToTile")?;
+			let Some(glide) = g.camera.glide.as_ref() else { return Ok(false) };
+			Ok(p.is_some_and(|p| glide.target() == (p.0 as f32, p.1 as f32)))
 		})
 		.method("getPos", |c: &mut CameraHandle, vm: &SQVM| super::vec(vm, c.0.borrow().camera.pos()))
-		.method("moveToTileSlowly", |c: &mut CameraHandle, tile: Native<TileHandle>| {
-			let p = tile_pos(&c.0.borrow(), &tile);
+		.method("moveToTileSlowly", |c: &mut CameraHandle, tile: Native<TileHandle>| -> Result<(), String> {
+			let p = tile_pos(&c.0.borrow(), &tile, "TacticalCamera.moveToTileSlowly")?;
 			if let Some(p) = p {
 				glide(&mut c.0.borrow_mut().camera, p, SLOW_SPEED, 0.0);
 			}
+			Ok(())
 		})
 		// Within 3 units of `pos` on both axes (`0x4a3ce0`, the camera class's).
 		.method("isCenteredOnPos", |c: &mut CameraHandle, Position(x, y): Position| {
@@ -424,9 +427,11 @@ pub(super) fn build_class(vm: &mut SQVM, grid: &Grid) -> SqClass<CameraHandle> {
 	b.build(vm)
 }
 
-/// `tile.Pos` for a tile argument.
-fn tile_pos(g: &TacticalGridState, tile: &Native<TileHandle>) -> Option<(f64, f64)> {
-	g.tiles.get(tile.0.id).map(|t| t.world_pos())
+/// `tile.Pos` for a tile argument, or the error `native` raises for a tile of a map that
+/// no longer exists.
+fn tile_pos(g: &TacticalGridState, tile: &Native<TileHandle>, native: &str) -> Result<Option<(f64, f64)>, String> {
+	let id = tile.0.id_in(g, native)?;
+	Ok(g.tiles.get(id).map(|t| t.world_pos()))
 }
 
 /// Glide to an entity's position (`radius`: how close to stop, 0 to land on it).
@@ -438,11 +443,12 @@ fn glide_to_entity(c: &CameraHandle, vm: &SQVM, entity: &TacticalEntity, radius:
 }
 
 /// Glide to a tile's centre.
-fn glide_to_tile(c: &CameraHandle, tile: &Native<TileHandle>, radius: f32) {
-	let p = tile_pos(&c.0.borrow(), tile);
+fn glide_to_tile(c: &CameraHandle, tile: &Native<TileHandle>, radius: f32) -> Result<(), String> {
+	let p = tile_pos(&c.0.borrow(), tile, "TacticalCamera.moveToTile")?;
 	if let Some(p) = p {
 		glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius);
 	}
+	Ok(())
 }
 
 /// `moveToPos`: eased at the usual speed, or at `speed` not eased.

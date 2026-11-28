@@ -29,6 +29,7 @@ mod display_modes;
 mod identity;
 pub(crate) mod inject;
 mod log;
+pub(crate) mod map_epoch;
 mod math;
 pub(crate) mod original_world;
 mod overload;

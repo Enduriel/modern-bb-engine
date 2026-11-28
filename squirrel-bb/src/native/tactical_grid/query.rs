@@ -52,16 +52,22 @@ pub(crate) fn actor_passes(g: &TacticalGridState, centre: usize, id: usize, min:
 pub(super) fn query_actors(
 	g: &Grid,
 	vm: &SQVM,
-	centre: usize,
+	centre: &TileHandle,
 	min: i64,
 	max: i64,
 	(callback, this): (&SqStrongRef, &SqStrongRef),
 	userdata: &SqStrongRef,
 ) -> Result<(), String> {
-	let ids = range::tiles_in_range(&g.borrow(), centre, max);
+	const NAME: &str = "Tactical.queryActorsInRange";
+	let ids = {
+		let gb = g.borrow();
+		range::tiles_in_range(&gb, centre.id_in(&gb, NAME)?, max)
+	};
 	for id in ids {
 		let actor = {
 			let gb = g.borrow();
+			// A callback may have cleared or resized the map.
+			let centre = centre.id_in(&gb, NAME)?;
 			let t = &gb.tiles[id];
 			match &t.occupant {
 				Some((e, is_actor)) if actor_passes(&gb, centre, id, min, Some(*is_actor)) => Some(e.clone()),
@@ -79,7 +85,7 @@ pub(super) fn query_actors(
 pub(super) fn query_tiles(
 	g: &Grid,
 	vm: &SQVM,
-	centre: usize,
+	centre: &TileHandle,
 	min: i64,
 	max: i64,
 	only_empty: bool,
@@ -88,11 +94,17 @@ pub(super) fn query_tiles(
 	(callback, this): (&SqStrongRef, &SqStrongRef),
 	userdata: &SqStrongRef,
 ) -> Result<(), String> {
+	const NAME: &str = "Tactical.queryTilesInRange";
 	let allied = (!allied.is_empty()).then(|| faction_mask(allied));
-	let ids = range::tiles_in_range(&g.borrow(), centre, max);
+	let ids = {
+		let gb = g.borrow();
+		range::tiles_in_range(&gb, centre.id_in(&gb, NAME)?, max)
+	};
 	for id in ids {
 		let take = {
 			let gb = g.borrow();
+			// A callback may have cleared or resized the map.
+			let centre = centre.id_in(&gb, NAME)?;
 			let occupied = gb.tiles[id].occupant.is_some();
 			tile_passes(&gb, centre, id, min, only_empty, tv_floor, allied.as_ref(), occupied)
 		};
@@ -110,7 +122,7 @@ pub(super) fn natives(vm: &mut SQVM, g: &Grid) -> [(String, SqStrongRef); 3] {
 		let g = g.clone();
 		vm.make_closure(
 			move |vm: &SQVM, this: This, centre: Native<TileHandle>, min: i64, max: i64, callback: SqStrongRef, data: Retained| {
-				query_actors(&g, vm, centre.0.id, min, max, (&callback, &this.to_strong(vm)), &data.0)
+				query_actors(&g, vm, &centre.0, min, max, (&callback, &this.to_strong(vm)), &data.0)
 			},
 		)
 	};
@@ -128,7 +140,7 @@ pub(super) fn natives(vm: &mut SQVM, g: &Grid) -> [(String, SqStrongRef); 3] {
 			      data: Retained|
 			      -> Result<(), String> {
 				let allied = allied.to_vec::<i64>();
-				query_tiles(&g, vm, centre.0.id, min, max, only_empty, NO_TV_FLOOR, &allied, (&callback, &this.to_strong(vm)), &data.0)
+				query_tiles(&g, vm, &centre.0, min, max, only_empty, NO_TV_FLOOR, &allied, (&callback, &this.to_strong(vm)), &data.0)
 			},
 		)
 	};
@@ -147,7 +159,7 @@ pub(super) fn natives(vm: &mut SQVM, g: &Grid) -> [(String, SqStrongRef); 3] {
 			      data: Retained|
 			      -> Result<(), String> {
 				let allied = allied.to_vec::<i64>();
-				query_tiles(&g, vm, centre.0.id, min, max, only_empty, tv_floor, &allied, (&callback, &this.to_strong(vm)), &data.0)
+				query_tiles(&g, vm, &centre.0, min, max, only_empty, tv_floor, &allied, (&callback, &this.to_strong(vm)), &data.0)
 			},
 		)
 	};

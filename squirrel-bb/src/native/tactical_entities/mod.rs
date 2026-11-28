@@ -889,7 +889,7 @@ impl TacticalEntities {
 				};
 				let is_actor = m.borrow().units[idx].is_actor;
 				placement::unplace(&m, idx);
-				placement::place(&m, idx, tile.0.id, is_actor)
+				placement::place(&m, idx, tile.0.id("setTile")?, is_actor)
 			})
 		};
 		let get_relative_pos = {

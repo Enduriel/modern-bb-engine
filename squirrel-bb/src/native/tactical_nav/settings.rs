@@ -121,12 +121,13 @@ fn is_null(vm: &SQVM, value: &SqStrongRef) -> bool {
 	value.get_value::<Option<i64>>(vm).is_some_and(|v| v.is_none())
 }
 
-/// The tile a setting refers to (`null` clears it).
-fn read_tile(vm: &SQVM, grid: &Grid, value: &SqStrongRef) -> Result<Option<usize>, String> {
+/// The tile a setting refers to (`null` clears it); `native` names the setting, for the
+/// error a tile of a map that no longer exists raises.
+fn read_tile(vm: &SQVM, grid: &Grid, value: &SqStrongRef, native: &str) -> Result<Option<usize>, String> {
 	if is_null(vm, value) {
 		return Ok(None);
 	}
-	tactical_grid::tile_id_of(grid, vm, value).map(Some).ok_or_else(|| "expected a tile".to_string())
+	tactical_grid::tile_id_of(grid, vm, value, native).ok_or_else(|| "expected a tile".to_string())?.map(Some)
 }
 
 macro_rules! int_field {
@@ -212,7 +213,7 @@ pub(super) fn build_class(vm: &mut SQVM, grid: Grid) -> SqClass<SettingsHandle> 
 		"TileToConsiderEmpty",
 		|_s, _vm| None,
 		move |s, vm, v| {
-			let tile = read_tile(vm, &g, &v)?;
+			let tile = read_tile(vm, &g, &v, "TacticalNavigatorSettings.TileToConsiderEmpty")?;
 			s.with_mut(|d| d.consider_empty = tile);
 			Ok(())
 		},
@@ -222,7 +223,7 @@ pub(super) fn build_class(vm: &mut SQVM, grid: Grid) -> SqClass<SettingsHandle> 
 		"AvoidTile",
 		|_s, _vm| None,
 		move |s, vm, v| {
-			let tile = read_tile(vm, &g, &v)?;
+			let tile = read_tile(vm, &g, &v, "TacticalNavigatorSettings.AvoidTile")?;
 			s.with_mut(|d| d.avoid_tile = tile);
 			Ok(())
 		},

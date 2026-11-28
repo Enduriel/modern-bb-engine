@@ -29,8 +29,11 @@ pub(super) fn natives(vm: &mut SQVM, grid: &Grid) -> Vec<(&'static str, SqStrong
 	};
 	let fill_heat = {
 		let g = grid.clone();
-		vm.make_closure(move |tile: Native<TileHandle>, range: i64, mult: Number| {
-			fill(&mut g.borrow_mut(), tile.0.id, range, mult.0 as f32);
+		vm.make_closure(move |tile: Native<TileHandle>, range: i64, mult: Number| -> Result<(), String> {
+			let mut g = g.borrow_mut();
+			let centre = tile.0.id_in(&g, "Tactical.fillHeat")?;
+			fill(&mut g, centre, range, mult.0 as f32);
+			Ok(())
 		})
 	};
 	vec![("clearHeat", clear), ("fillHeat", fill_heat)]
