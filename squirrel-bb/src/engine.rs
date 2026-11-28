@@ -116,6 +116,8 @@ impl<S: ScriptSource + 'static> Engine<S> {
 
 		let modules = ModuleSystem::new(source);
 		modules.install(&mut vm);
+		// Before any script loads: the fixes then apply ahead of every mod's transpilers.
+		modules.register_vanilla_fixes(&vm, &config.vanilla_fixes);
 		let time = TimeService::new();
 		time.set_exact_clock(config.exact_clock);
 		time.install(&mut vm);

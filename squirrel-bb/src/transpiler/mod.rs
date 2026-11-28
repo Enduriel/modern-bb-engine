@@ -26,6 +26,8 @@ mod api;
 mod code_object;
 mod edit;
 mod report;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
@@ -38,9 +40,30 @@ use edit::Edit;
 
 use crate::html_log::{self, Class};
 
-/// One `mod.transpile`.
+/// Whose a transpiler is.
+#[derive(Clone, Debug)]
+pub(crate) enum Owner {
+	/// A mod's (`mod.transpile`): a failure is an error the player is shown.
+	Mod(String),
+	/// One of the engine's vanilla fixes (`crate::vanilla_fixes`), by id: every outcome is
+	/// logged and recorded, and a failure is a warning only (the game goes on with the
+	/// function as it was).
+	Fix(String),
+}
+
+impl Owner {
+	/// What the log calls it.
+	fn label(&self) -> String {
+		match self {
+			Owner::Mod(id) => format!("Mod {id}"),
+			Owner::Fix(id) => format!("Vanilla fix {id}"),
+		}
+	}
+}
+
+/// One registered transpiler: a `mod.transpile`, or a vanilla fix.
 pub(crate) struct Registration {
-	pub(crate) mod_id: String,
+	pub(crate) owner: Owner,
 	pub(crate) function: FunctionPath,
 	pub(crate) transpiler: SqStrongRef,
 }
@@ -62,6 +85,8 @@ pub(crate) struct Transpilers {
 	pub(crate) errors: Vec<String>,
 	/// Every skip (`_code.skip`) logged so far, as logged.
 	pub(crate) skips: Vec<String>,
+	/// What each vanilla fix did, by id, in the order their scripts loaded.
+	pub(crate) fixes: Vec<(String, crate::vanilla_fixes::FixOutcome)>,
 }
 
 /// What loaded a script.
@@ -118,6 +143,26 @@ impl Transpilers {
 	}
 }
 
+/// Register the engine's vanilla fix `owner` for `function` in `script` (before any
+/// script loads, ahead of every mod's). A path that doesn't parse is logged; one that
+/// names no function in the script is found when it loads, and reported as the fix's
+/// failure then (a warning).
+pub(crate) fn register_fix<S: crate::source::ScriptSource>(
+	state: &crate::state::SharedState<S>,
+	owner: Owner,
+	script: &str,
+	function: &str,
+	transpiler: SqStrongRef,
+) {
+	match FunctionPath::parse(function) {
+		Ok(path) => {
+			let norm = crate::hash::normalize_path(script);
+			state.borrow_mut().transpilers.by_script.entry(norm).or_default().push(Registration { owner, function: path, transpiler });
+		}
+		Err(e) => html_log::engine(Class::Error, "Transpiler", &format!("{}: {function}: {e}", owner.label())),
+	}
+}
+
 /// Literals that are objects, by the function they're in (its indices from the
 /// script's top level) and their index.
 type Objects = HashMap<Vec<usize>, Vec<(usize, SqStrongRef)>>;
@@ -139,28 +184,39 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 	let Some(classes) = classes else {
 		return closure;
 	};
-	let fail = |mod_id: &str, function: &str, message: &str| {
-		let text = report::failure(mod_id, script, function, message);
-		report::show(vm, &text);
-		state.borrow_mut().transpilers.errors.push(text);
+	let fail = |owner: &Owner, function: &str, message: &str| {
+		let text = report::failure(&owner.label(), script, function, message);
+		match owner {
+			Owner::Mod(_) => {
+				report::show(vm, &text);
+				state.borrow_mut().transpilers.errors.push(text);
+			}
+			Owner::Fix(id) => {
+				html_log::engine(Class::Warning, "Transpiler", &text);
+				let outcome = crate::vanilla_fixes::FixOutcome::Failed(message.to_string());
+				state.borrow_mut().transpilers.fixes.push((id.clone(), outcome));
+			}
+		}
 	};
 	let original = match closure.write_closure(vm).and_then(|bytes| bytecode::decode(&bytes).map_err(|e| e.to_string())) {
 		Ok(root) => root,
 		Err(e) => {
 			for r in &registrations {
-				fail(&r.mod_id, &r.function.to_string(), &format!("the script's code can't be read: {e}"));
+				fail(&r.owner, &r.function.to_string(), &format!("the script's code can't be read: {e}"));
 			}
 			return closure;
 		}
 	};
 	let mut root = original.clone();
 	let mut objects = Objects::new();
+	// Who changed which function, in order: their changes stand only if the script loads.
+	let mut changed: Vec<(Owner, String)> = Vec::new();
 	for r in registrations {
 		let function = r.function.to_string();
 		let indices = match r.function.indices(&root) {
 			Ok(indices) => indices,
 			Err(e) => {
-				fail(&r.mod_id, &function, &e.to_string());
+				fail(&r.owner, &function, &e.to_string());
 				continue;
 			}
 		};
@@ -169,37 +225,99 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 			Ok(Outcome::Changed { proto, edit }) => {
 				*at_mut(&mut root, &indices) = proto;
 				objects.insert(indices, edit.objects);
+				changed.push((r.owner.clone(), function));
 			}
 			Ok(Outcome::Skipped(reason, threw)) => {
-				let text = report::skipped(&r.mod_id, script, &function, &reason);
+				let text = report::skipped(&r.owner.label(), script, &function, &reason);
 				html_log::engine(Class::Warning, "Transpiler", &text);
-				state.borrow_mut().transpilers.skips.push(text);
+				{
+					let mut st = state.borrow_mut();
+					if let Owner::Fix(id) = &r.owner {
+						st.transpilers.fixes.push((id.clone(), crate::vanilla_fixes::FixOutcome::of_skip(&reason)));
+					}
+					st.transpilers.skips.push(text);
+				}
 				if let Some(message) = threw {
-					fail(&r.mod_id, &function, &message);
+					fail(&r.owner, &function, &message);
 				}
 			}
-			Err(message) => fail(&r.mod_id, &function, &message),
+			Err(message) => fail(&r.owner, &function, &message),
 		}
 	}
 	if root == original && objects.values().all(Vec::is_empty) {
 		return closure;
 	}
-	let patched = match vm.load_closure(&bytecode::encode(&root)) {
-		Ok(patched) => patched,
-		Err(e) => {
-			fail("(all)", "", &format!("the patched script doesn't load: {e}"));
-			return closure;
-		}
-	};
-	for (indices, held) in &objects {
-		for (literal, value) in held {
-			if let Err(e) = patched.set_function_literal(vm, indices, *literal, value) {
-				fail("(all)", "", &format!("a literal of the patched script can't be set: {e}"));
-				return closure;
+	let patched = load(vm, &root).map_err(|e| format!("the patched script doesn't load: {e}")).and_then(|patched| {
+		for (indices, held) in &objects {
+			for (literal, value) in held {
+				patched
+					.set_function_literal(vm, indices, *literal, value)
+					.map_err(|e| format!("a literal of the patched script can't be set: {e}"))?;
 			}
 		}
+		Ok(patched)
+	});
+	match patched {
+		Ok(patched) => {
+			for (owner, function) in &changed {
+				if let Owner::Fix(id) = owner {
+					html_log::engine(Class::Info, "Transpiler", &report::applied(id, script, function));
+					state.borrow_mut().transpilers.fixes.push((id.clone(), crate::vanilla_fixes::FixOutcome::Applied));
+				}
+			}
+			patched
+		}
+		Err(message) => {
+			whole_script_failed(vm, state, script, &changed, &message);
+			closure
+		}
 	}
-	patched
+}
+
+/// The script, patched by `changed` (who changed which function), doesn't load, so it
+/// loads as it was and none of their changes apply. Each fix among them failed (a
+/// warning); when mods are among them, it is an error the player is shown, theirs.
+fn whole_script_failed<S: crate::source::ScriptSource>(
+	vm: &SQVM,
+	state: &crate::state::SharedState<S>,
+	script: &str,
+	changed: &[(Owner, String)],
+	message: &str,
+) {
+	let mut who: Vec<String> = Vec::new();
+	for (owner, _) in changed {
+		if !who.contains(&owner.label()) {
+			who.push(owner.label());
+		}
+	}
+	let message = format!("{message} (changed by {})", who.join(", "));
+	for (owner, function) in changed {
+		if let Owner::Fix(id) = owner {
+			html_log::engine(Class::Warning, "Transpiler", &report::failure(&owner.label(), script, function, &message));
+			state.borrow_mut().transpilers.fixes.push((id.clone(), crate::vanilla_fixes::FixOutcome::Failed(message.clone())));
+		}
+	}
+	let mods: Vec<&str> = who.iter().map(String::as_str).filter(|w| w.starts_with("Mod ")).collect();
+	if !mods.is_empty() {
+		let text = report::script_failed(&mods.join(", "), script, &message);
+		report::show(vm, &text);
+		state.borrow_mut().transpilers.errors.push(text);
+	}
+}
+
+/// Load a script's patched code.
+fn load(vm: &SQVM, root: &FunctionProto) -> Result<SqStrongRef, String> {
+	#[cfg(test)]
+	if FAIL_LOAD.get() {
+		return Err("a load failure made by a test".to_string());
+	}
+	vm.load_closure(&bytecode::encode(root))
+}
+
+#[cfg(test)]
+thread_local! {
+	/// Whether patched code fails to load ([`load`]), for the tests of how that's reported.
+	static FAIL_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a transpiler did with its function.

@@ -33,6 +33,7 @@ impl Front {
 			c.battle_camera = squirrel_bb::BattleCamera::Glides;
 			c.battle_motion = squirrel_bb::BattleMotion::Timed;
 			c.is_steam_build = boot.store.steam_build;
+			c.vanilla_fixes = boot.vanilla_fixes.clone();
 		})
 		.map_err(|e| e.to_string())?;
 		boot.store.attach(&engine);

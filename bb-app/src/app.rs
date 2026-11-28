@@ -403,6 +403,7 @@ impl App {
 			world_size: options.world_size,
 			mode,
 			settings: Some(self.settings.game_settings()),
+			vanilla_fixes: self.settings.vanilla_fixes(),
 			devtools: options.devtools,
 			saves,
 			cef_log: options.cef_log.clone(),

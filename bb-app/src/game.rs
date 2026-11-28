@@ -97,6 +97,9 @@ pub struct Boot<'a> {
 	/// The gameplay, control and sound settings (the settings file's); the harness's
 	/// without (as for tests).
 	pub settings: Option<squirrel_bb::GameSettings>,
+	/// The engine's fixes of bugs in the game's scripts (the settings file's); none for
+	/// tests, which compare with the original.
+	pub vanilla_fixes: squirrel_bb::VanillaFixes,
 	/// Serve Chrome DevTools for the page at this port (the page's front only).
 	pub devtools: Option<u16>,
 	/// Where the saves (and mods' storages, which they read as they boot) are kept as
@@ -201,6 +204,7 @@ impl Game {
 			world_size,
 			mode,
 			settings: None,
+			vanilla_fixes: squirrel_bb::VanillaFixes::default(),
 			devtools,
 			saves: None,
 			cef_log: None,

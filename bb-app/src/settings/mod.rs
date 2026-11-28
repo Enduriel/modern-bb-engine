@@ -72,6 +72,19 @@ impl Settings {
 		self.text.get("ui.show_fps").is_some_and(|v| matches!(v, "true" | "1" | "on" | "yes"))
 	}
 
+	/// The engine's fixes of bugs in the game's scripts (`squirrel_bb::VanillaFixes`): on
+	/// unless `fixes.vanilla = false`; `fixes.vanilla_off` lists fixes to leave out, by id,
+	/// separated by commas or spaces (`fixes.vanilla_off = relation_fraction`).
+	pub fn vanilla_fixes(&self) -> squirrel_bb::VanillaFixes {
+		let on = !self.text.get("fixes.vanilla").is_some_and(|v| matches!(v, "false" | "0" | "off" | "no"));
+		let off = self
+			.text
+			.get("fixes.vanilla_off")
+			.map(|v| v.split([',', ' ']).filter(|id| !id.is_empty()).map(str::to_string).collect())
+			.unwrap_or_default();
+		squirrel_bb::VanillaFixes { on, off }
+	}
+
 	/// Whether the game draws its mouse cursor into its frames, as the original does
 	/// (`ui.software_cursor = true`), rather than have the system show it (the default:
 	/// a mouse move then needs no frame drawn; see `game_cursor`).
@@ -189,6 +202,23 @@ mod tests {
 		Settings::load(Some(path.clone())).keep_chosen_data_dir(chosen).expect("save");
 		assert_eq!(Settings::load(Some(path.clone())).chosen_data_dir().as_deref(), Some(chosen));
 		assert!(Settings::load(Some(path)).retina_world(), "the rest kept");
+		let _ = std::fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn vanilla_fixes_are_on_unless_turned_off() {
+		let dir = std::env::temp_dir().join(format!("bb-settings-fixes-{}", std::process::id()));
+		let path = dir.join(FILE_NAME);
+		std::fs::create_dir_all(&dir).expect("dir");
+		let fixes = |text: &str| {
+			std::fs::write(&path, text).expect("write");
+			Settings::load(Some(path.clone())).vanilla_fixes()
+		};
+		assert_eq!(fixes(""), squirrel_bb::VanillaFixes::all(), "all of them by default");
+		assert!(!fixes("fixes.vanilla = false\n").on);
+		let some = fixes("fixes.vanilla_off = relation_fraction, town_seeds_whole\n");
+		assert!(some.on);
+		assert_eq!(some.off, ["relation_fraction", "town_seeds_whole"]);
 		let _ = std::fs::remove_dir_all(dir);
 	}
 

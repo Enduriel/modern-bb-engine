@@ -142,6 +142,9 @@ pub struct NativeConfig {
 	/// How units move in a battle: a phase of their hop a call (the default,
 	/// deterministic) or over time, as the original's (the windowed game).
 	pub battle_motion: BattleMotion,
+	/// The engine's fixes of bugs in the game's scripts: none by default, as the
+	/// original; the game turns them on (`crate::VanillaFixes`).
+	pub vanilla_fixes: crate::VanillaFixes,
 }
 
 /// Mixed into `NativeConfig::engine_seed` for the texts' own stream
@@ -196,6 +199,7 @@ impl Default for NativeConfig {
 			exact_clock: ExactClock::Frame,
 			battle_camera: BattleCamera::Instant,
 			battle_motion: BattleMotion::Stepped,
+			vanilla_fixes: crate::VanillaFixes::default(),
 		}
 	}
 }

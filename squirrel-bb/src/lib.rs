@@ -44,6 +44,8 @@ mod source;
 mod state;
 mod state_stack;
 mod transpiler;
+mod vanilla_fixes;
+pub use vanilla_fixes::{FixOutcome, VanillaFixes};
 pub mod unicode_ranges;
 pub mod ui_client;
 

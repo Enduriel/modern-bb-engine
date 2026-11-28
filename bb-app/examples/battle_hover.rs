@@ -194,6 +194,7 @@ fn run(o: &Options) -> Result<(), String> {
 		world_size: None,
 		mode: VideoMode { width: 2560, height: 1440, refresh_rate: o.hz.round() as i64, ..VideoMode::DEFAULT },
 		settings: None,
+		vanilla_fixes: squirrel_bb::VanillaFixes::default(),
 		devtools: None,
 		saves: None,
 		cef_log: None,

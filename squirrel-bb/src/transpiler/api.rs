@@ -149,7 +149,7 @@ fn add<S: ScriptSource>(vm: &SQVM, state: &SharedState<S>, mod_id: &str, script:
 	// Checked now, so a wrong path fails where the mod registers it, naming what there is.
 	path.resolve(&read_code(vm, state, &norm).map_err(|e| format!("{what}: {e}"))?).map_err(|e| format!("{what}: {e}"))?;
 	state.borrow_mut().transpilers.by_script.entry(norm).or_default().push(Registration {
-		mod_id: mod_id.to_string(),
+		owner: super::Owner::Mod(mod_id.to_string()),
 		function: path,
 		transpiler,
 	});

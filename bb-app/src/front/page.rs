@@ -54,6 +54,7 @@ impl Front {
 			battle_motion: squirrel_bb::BattleMotion::Timed,
 			extra_mods: crate::game::mod_archives(boot.data_dir, boot.mods).map_err(|e| e.to_string())?,
 			steam_build: boot.store.steam_build,
+			vanilla_fixes: boot.vanilla_fixes.clone(),
 			cef_log: boot.cef_log.clone(),
 			// Copy and paste reach the player's other programs, as the original's do.
 			clipboard: std::sync::Arc::new(match &boot.display {

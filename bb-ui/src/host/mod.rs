@@ -251,6 +251,9 @@ pub struct HostConfig {
 	/// [`BattleMotion::Timed`](squirrel_bb::BattleMotion), as the original's units move
 	/// (tests keep the default, a phase a call).
 	pub battle_motion: squirrel_bb::BattleMotion,
+	/// The engine's fixes of bugs in the game's scripts for those scripts: the game passes
+	/// the player's (on by default); tests keep the default, none, as the original.
+	pub vanilla_fixes: squirrel_bb::VanillaFixes,
 	/// Mount the install's mods (every `.zip` in `data/`), as the original loads them,
 	/// for the page and the scripts alike. Off by default (vanilla).
 	pub mods: bool,
@@ -291,6 +294,7 @@ impl Default for HostConfig {
 			exact_clock: squirrel_bb::ExactClock::Frame,
 			battle_camera: squirrel_bb::BattleCamera::Instant,
 			battle_motion: squirrel_bb::BattleMotion::Stepped,
+			vanilla_fixes: squirrel_bb::VanillaFixes::default(),
 			mods: false,
 			extra_mods: Vec::new(),
 			steam_build: true,

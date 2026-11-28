@@ -73,6 +73,9 @@
 //!   `ui.software_cursor = true`
 //!   in the settings draws it into the frames instead, as the original does (see
 //!   `bb_app::game_cursor`).
+//! - The engine fixes bugs in the game's own scripts as they load (see
+//!   `squirrel_bb::VanillaFixes`, and docs/differences.md): `fixes.vanilla = false` in
+//!   the settings turns them all off, `fixes.vanilla_off = <id>, <id>` some of them.
 //! - On a Steam install (see `bb_steam::install` for the rule), achievements and stats
 //!   go to the player's Steam account through Steam's library beside `bb`
 //!   (`libsteam_api.so`, `steam_api64.dll` or `libsteam_api.dylib`), or the one

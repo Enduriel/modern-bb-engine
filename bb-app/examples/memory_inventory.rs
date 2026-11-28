@@ -602,6 +602,7 @@ fn run(gpu: &Gpu, o: &Options) -> Result<(Vec<Sample>, Vec<String>, Option<Strin
 		world_size: None,
 		mode: VideoMode::DEFAULT,
 		settings: None,
+		vanilla_fixes: squirrel_bb::VanillaFixes::default(),
 		devtools: o.devtools,
 		// The saves (and the mods' storages) stay in memory: the install's own are never touched.
 		saves: None,

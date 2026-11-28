@@ -228,6 +228,7 @@ fn check(gpu: &Gpu, dir: &Path) -> Result<(), String> {
 		world_size: None,
 		mode: VideoMode::DEFAULT,
 		settings: None,
+		vanilla_fixes: squirrel_bb::VanillaFixes::default(),
 		devtools: None,
 		saves: None,
 		cef_log: None,

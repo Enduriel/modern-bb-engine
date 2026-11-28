@@ -244,6 +244,17 @@ impl<S: ScriptSource + 'static> ModuleSystem<S> {
 		self.state.borrow().transpilers.skips.clone()
 	}
 
+	/// Register the engine's vanilla fixes `fixes` asks for (`crate::vanilla_fixes`).
+	/// Call after [`install`](Self::install), before any game script runs.
+	pub fn register_vanilla_fixes(&self, vm: &SQVM, fixes: &crate::VanillaFixes) {
+		crate::vanilla_fixes::register(vm, &self.state, fixes);
+	}
+
+	/// What each vanilla fix did so far, by id, in the order their scripts loaded.
+	pub fn vanilla_fixes(&self) -> Vec<(String, crate::FixOutcome)> {
+		self.state.borrow().transpilers.fixes.clone()
+	}
+
 	/// Load, compile and run the script at `path` (once). Host entry point for the
 	/// `this.include` semantics — e.g. running `preload`.
 	///
