@@ -38,6 +38,13 @@ probes to an existing group when you can.
 
 ## Writing a probe
 
+A probe is a bb-test test (`bb-test/docs/format.md`): its header lines, typed lines and
+log windows are that format's, and both tests here compare lines with bb-test's code
+(`bb_test_core::compare`: by key, a key logged more than once value by value in order).
+The parity test runs the probes in the engine itself, without Modern Hooks and the
+harness mod: of the harness's `::BbTest` (`::BbProbe`) it has only `DeferDone` and
+`done()`, so a probe logs its own lines.
+
 The first line says how the game is started:
 
 ```squirrel

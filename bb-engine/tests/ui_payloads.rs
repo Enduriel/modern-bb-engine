@@ -2,8 +2,9 @@
 //! campaign's world is walked through bb-ui's world-golden steps (up to a bandit ambush's
 //! first player turn), compared with the
 //! original's (`parity/ui_payloads/world.nut` records them in both engines;
-//! `parity/capture_ui_payloads.py` captures the original's into
-//! `parity/goldens/ui_payloads/world.txt`).
+//! `parity/capture.py` captures the original's into
+//! `parity/goldens/ui_payloads/world.txt`), as bb-test compares lines
+//! (`bb_test_core::compare`).
 //!
 //! The campaign starts from the main menu as the probe harness's campaign mode starts
 //! it, the recorder runs right after `world_state.init()`, and the steps run 3 s of
@@ -16,13 +17,15 @@ use std::path::Path;
 use std::rc::Rc;
 
 use bb_engine::harness::{self, GameEngine};
+use bb_test_core::output::normalize;
+use bb_test_core::test_file::Compare;
 use squirrel::SqTable;
 use squirrel_bb::LogLevel;
 
 #[path = "support/parity.rs"]
 mod common;
 
-use common::{Report, compare, entries, finish, golden_lines, load_divergences, normalize, parity_dir};
+use common::{Parity, parity_dir};
 
 const PROBE: &str = "ui_payloads/world";
 
@@ -139,11 +142,7 @@ fn world_ui_payloads_match_the_original() {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(path, ours.join("\n") + "\n").unwrap();
 	}
-	let mut report = Report::default();
-	let allowed = load_divergences();
-	match golden_lines(&parity_dir().join("goldens").join(format!("{PROBE}.txt"))) {
-		Some(golden) => compare(PROBE, &entries(&golden), &entries(&ours), &allowed, false, &mut report),
-		None => report.uncaptured.push(PROBE.to_string()),
-	}
-	finish(report, &allowed);
+	let mut parity = Parity::new();
+	parity.compare(PROBE, &ours, Compare::Exact);
+	parity.finish();
 }

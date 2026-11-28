@@ -19,12 +19,10 @@
 //! `PARITY_DUMP=<dir>` also writes our engine's output per probe there, for review.
 //! Skips if the Steam install is missing.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use bb_engine::{harness, tactical_player};
-use bb_test_core::compare::{self, Divergences, Report};
 use bb_test_core::group;
 use bb_test_core::log_html::Row;
 use bb_test_core::output::RunOutput;
@@ -34,7 +32,7 @@ use squirrel_bb::html_log;
 #[path = "support/parity.rs"]
 mod common;
 
-use common::{golden_lines, parity_dir};
+use common::{Parity, parity_dir};
 
 /// Runs one group's script (bb-test's `Group::source`, as the original's runs build it)
 /// in our engine; the rows logged, as `log.html` would have them.
@@ -65,9 +63,13 @@ fn run_group(mode: &Mode, source: &str) -> Vec<Row> {
 		harness::start_new_campaign(&engine).expect("startNewCampaign");
 	}
 	// As the probe harness: a probe that observes the game over time (the group's last)
-	// sets `BbProbe.DeferDone` and calls `BbProbe.done()` from a scheduled event.
+	// sets `BbProbe.DeferDone` and calls `BbProbe.done()` from a scheduled event. The
+	// table has both of the harness's names (`::BbTest`, and `::BbProbe` for earlier probes).
 	engine
-		.run_script("::BbProbe <- { DeferDone = false, Done = false, function done() { this.Done = true; } };", "probe harness")
+		.run_script(
+			"::BbTest <- { DeferDone = false, Done = false, function done() { this.Done = true; } };\n::BbProbe <- ::BbTest;",
+			"probe harness",
+		)
 		.expect("the probe harness");
 	// Probes are game-style code: single-precision floats, like the original.
 	let vm = engine.vm();
@@ -95,10 +97,7 @@ fn probes_match_the_original() {
 	// The probes, their groups and each group's script are bb-test's (the runner that
 	// captures the goldens from the original), so both engines run the same text.
 	let probes = test_file::find(&[parity_dir().join("probes")]).expect("the probes");
-	let lists = [parity_dir().join("divergences.txt"), parity_dir().join("missing_natives.txt")];
-	let divergences = Divergences::read(&lists.iter().map(|p| p.as_path()).collect::<Vec<_>>()).expect("the divergence lists");
-	let mut report = Report::default();
-	let (mut compared, mut uncaptured) = (BTreeSet::new(), Vec::new());
+	let mut parity = Parity::new();
 	for group in group::groups(&probes) {
 		let output = RunOutput::read(&run_group(&group.mode, &group.source()), &[]);
 		if let Some(dump) = std::env::var_os("PARITY_DUMP") {
@@ -109,26 +108,10 @@ fn probes_match_the_original() {
 			}
 		}
 		for probe in &group.tests {
-			let golden_path = parity_dir().join("goldens").join(format!("{}.txt", probe.name));
-			let Some(golden) = golden_lines(&golden_path) else {
-				uncaptured.push(probe.name.clone());
-				continue;
-			};
-			let ours = output.sections.iter().find(|s| s.name == probe.name).map(|s| s.lines.clone()).unwrap_or_default();
-			compared.insert(probe.name.clone());
-			compare::compare(&probe.name, &golden, &ours, probe.compare, &divergences, "original", &mut report);
+			let section = output.sections.iter().find(|s| s.name == probe.name);
+			parity.compare(&probe.name, section.map(|s| s.lines.as_slice()).unwrap_or_default(), probe.compare);
+			parity.failures(&probe.name, section.map(|s| s.failures.as_slice()).unwrap_or_default());
 		}
 	}
-	eprintln!(
-		"parity: {} checks, {} known divergences, {} mismatches, {} uncaptured probes",
-		report.checked,
-		report.diverged,
-		report.mismatches.len(),
-		uncaptured.len()
-	);
-	for name in &uncaptured {
-		eprintln!("  no golden for {name} (run parity/capture.py)");
-	}
-	let problems: Vec<String> = report.mismatches.into_iter().chain(report.stale).chain(divergences.unused_globs(&compared)).collect();
-	assert!(problems.is_empty(), "parity differences:\n{}", problems.join("\n"));
+	parity.finish();
 }
