@@ -79,6 +79,19 @@ const NO_BOUND_ENV: u8 = 0xFF;
 const AAT_LITERAL: u8 = 1;
 const AAT_FLOAT: u8 = 3;
 
+/// How deep functions may nest (a script's top level is 1, a function declared in it 2).
+///
+/// The stream nests a function inside the one that declares it, and both this transcoder
+/// and the VM's loader (`SQFunctionProto::Load`) recurse once per level, so a file that
+/// is nothing but nested functions (89 bytes each) would run either off its stack: 1,917
+/// levels overflow a 1 MiB stack here (the main thread's on Windows; ~540 bytes a level
+/// optimised, ~5.9 KB unoptimised) and 2,834 in the VM's loader (~365 bytes).
+///
+/// Nesting is lexical, a function written inside a function: the deepest in the game's
+/// 3,111 compiled scripts is 5, in the 2,149 scripts of the reference mods 6. The limit
+/// is far over that and takes under 60 KB of stack optimised, under 600 KB unoptimised.
+const MAX_FUNCTION_NESTING: usize = 100;
+
 type TResult<T> = Result<T, String>;
 
 /// Transcode an encrypted 3.0.4 `.cnut` into our VM's closure-stream bytes.
@@ -107,13 +120,18 @@ pub fn transcode_cnut(cnut: &[u8]) -> TResult<Vec<u8>> {
 	w.u32(8); // sizeof(SQInteger)
 	w.u32(8); // sizeof(SQFloat)
 
-	transcode_proto(&mut r, &mut w)?;
+	transcode_proto(&mut r, &mut w, 1)?;
 
 	expect_u32(&mut r, &mut w, TAIL, "stream tail")?;
 	Ok(w.into_bytes())
 }
 
-fn transcode_proto(r: &mut Reader, w: &mut Writer) -> TResult<()> {
+/// One function, the functions nested in it included: `depth` is how deep it is nested
+/// itself, 1 for the script's top level.
+fn transcode_proto(r: &mut Reader, w: &mut Writer, depth: usize) -> TResult<()> {
+	if depth > MAX_FUNCTION_NESTING {
+		return Err(format!("functions nested deeper than {MAX_FUNCTION_NESTING}"));
+	}
 	expect_u32(r, w, PART, "proto start")?;
 	transcode_object(r, w)?; // _sourcename
 	transcode_object(r, w)?; // _name
@@ -214,7 +232,7 @@ fn transcode_proto(r: &mut Reader, w: &mut Writer) -> TResult<()> {
 	expect_marker(r, PART, "sub-functions")?;
 	let mut subfunctions = Writer::new();
 	for _ in 0..nfunctions {
-		transcode_proto(r, &mut subfunctions)?;
+		transcode_proto(r, &mut subfunctions, depth + 1)?;
 	}
 
 	let stacksize = r.i32()?; // _stacksize (SQInteger)
@@ -413,3 +431,7 @@ impl Writer {
 		self.out
 	}
 }
+
+#[cfg(test)]
+#[path = "transcode_tests.rs"]
+mod tests;
