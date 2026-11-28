@@ -476,3 +476,33 @@ fn the_vm_runs_a_tail_call_with_a_trap_pushed_as_a_call() {
 	let result = vm.load_closure(&encode(&main)).unwrap().call_ret::<String, _>(&vm, ()).unwrap();
 	assert_eq!(result.as_deref(), Some("the handler's literal"));
 }
+
+/// Debug information the VM reads without a check when it reports an error or a script
+/// asks for `getstackinfos`: a local's register, and the names as strings.
+#[test]
+fn the_verifier_rejects_debug_information_the_vm_cant_read() {
+	const SOURCE: &str = "local a = 1; local f = function() { return a; }; return f();";
+	let reject = |edit: &dyn Fn(&mut FunctionProto), why: &str| {
+		let mut main = main_of(SOURCE);
+		edit(&mut main);
+		let err = verify(&main).expect_err(why);
+		assert!(err.message.contains(why), "{why}: {err}");
+	};
+	// A register past the frame, also when it only looks negative as a signed number.
+	reject(&|p| p.locals[0].pos = p.stack_size as u64, "outside the stack");
+	reject(&|p| p.locals[0].pos = 1 << 63, "outside the stack");
+	reject(&|p| p.locals[0].pos = u64::MAX, "outside the stack");
+	// Names that aren't strings: the VM hands their bytes out as C strings.
+	reject(&|p| p.locals[0].name = Constant::Integer(0x4141_4141), "isn't a string");
+	reject(&|p| p.locals[0].name = Constant::Null, "isn't a string");
+	reject(&|p| p.functions[0].outer_values[0].name = Constant::Integer(7), "isn't a string");
+	// No parameters at all (every function has `this`): with `...` the VM writes the
+	// arguments' array below the frame.
+	reject(&|p| p.parameters.clear(), "no parameters");
+
+	// A function's own outer values, checked when it is the one verified.
+	let mut main = main_of(SOURCE);
+	main.functions[0].outer_values[0].name = Constant::Float(1.0);
+	let err = verify(&main.functions[0]).expect_err("its own outer value");
+	assert!(err.message.contains("isn't a string"), "{err}");
+}

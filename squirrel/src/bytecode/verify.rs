@@ -21,8 +21,10 @@
 //!   tail call with none (the compiler pops them before a `return`);
 //! - `Yield` only in a generator (the compiler makes every function that yields one);
 //! - the stack holding the parameters; the nested functions' outer values and default
-//!   parameters (read from this frame when a closure is made) inside it; debug
-//!   information (locals' registers) inside it.
+//!   parameters (read from this frame when a closure is made) inside it; at least
+//!   one parameter (`this`);
+//! - debug information the VM reads unchecked: locals' registers inside the stack, and
+//!   the names of locals and outer values strings.
 //!
 //! Code that fails is rejected, never repaired.
 
@@ -72,6 +74,11 @@ pub fn verify(proto: &FunctionProto) -> Result<(), VerifyError> {
 	if (proto.parameters.len() as i64) > ss {
 		return fail(None, format!("stack size {ss} can't hold the {} parameters", proto.parameters.len()));
 	}
+	// Every function takes `this`. With `...` the VM puts the arguments' array in the
+	// register after the named parameters: with none at all, the one below the frame.
+	if proto.parameters.is_empty() {
+		return fail(None, "a function with no parameters (it has at least `this`)");
+	}
 	if proto.literals.len() > i32::MAX as usize {
 		return fail(None, "too many literals");
 	}
@@ -79,13 +86,26 @@ pub fn verify(proto: &FunctionProto) -> Result<(), VerifyError> {
 		check_instruction(&code, proto, i)?;
 	}
 	check_flow(&code)?;
+	// Debug information: the VM reads a local's register and hands the names out as C
+	// strings unchecked, when it reports an error or a script asks for `getstackinfos`.
 	for local in &proto.locals {
-		if local.pos as i64 >= ss {
+		if local.pos >= ss as u64 {
 			return fail(None, format!("local {} is register {}, outside the stack's {ss}", local.name, local.pos));
+		}
+		if !matches!(local.name, Constant::String(_)) {
+			return fail(None, format!("a local's name ({}) isn't a string", local.name));
+		}
+	}
+	for outer in &proto.outer_values {
+		if !matches!(outer.name, Constant::String(_)) {
+			return fail(None, format!("an outer value's name ({}) isn't a string", outer.name));
 		}
 	}
 	for (n, child) in proto.functions.iter().enumerate() {
 		for outer in &child.outer_values {
+			if !matches!(outer.name, Constant::String(_)) {
+				return fail(None, format!("nested function {n}: an outer value's name ({}) isn't a string", outer.name));
+			}
 			let Constant::Integer(src) = outer.src else {
 				return fail(None, format!("nested function {n}: an outer value's source isn't an integer"));
 			};
