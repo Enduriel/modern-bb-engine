@@ -12,8 +12,9 @@
 //!    `battle-brothers-modern/savegames` in the user's data folder).
 //!
 //! One bb at a time plays from a folder: a second one on it is told so and ends
-//! ([`lock`]). The choice is said once in the log, with why. Only the saves can go to the
-//! original's folder: bb's log and settings stay in its own. The tests keep every run's
+//! ([`lock`]). The choice is said once in the log, with why. The saves go to the
+//! original's folder, and on Windows bb's log (in a folder of its own there,
+//! `bb_app::logs::folder`): bb's settings stay in its own. The tests keep every run's
 //! saves in a folder of their own (`BB_SAVES_DIR` or `--saves`), never the player's.
 
 #[cfg(windows)]

@@ -57,7 +57,9 @@
 //!   Brothers is already running, in the message box too, and ends
 //!   (`bb_app::saves::lock`).
 //! - The game logs to `log.html` in the original's format (and CEF to `cef.log`), in
-//!   `battle-brothers-modern/` in the user's data folder, or the folder `--logs` names;
+//!   `battle-brothers-modern/`: on Windows in the original's own folder (`Documents\Battle
+//!   Brothers`, beside its `log.html`), elsewhere in the user's data folder; or the
+//!   folder `--logs` (else `BB_LOGS_DIR`) names (see `bb_app::logs::folder`);
 //!   the earlier sessions' logs are kept there in `logs/`, zipped. The terminal gets
 //!   the lines too.
 //! - The sound plays on the default output device, unless `--mute`.
@@ -86,7 +88,8 @@
 //!   logged every 5 seconds.
 //! - Ctrl+Shift+F11 (the game doesn't see it), or `SIGUSR1` sent to the game's process on
 //!   Linux and macOS, writes a memory snapshot for analysis into `memory-<time>/` in the
-//!   log folder, and log.html says where (`bb_app::memory_snapshot`, `docs/memory-snapshots.md`).
+//!   log folder (on Windows bb's own folder, not the original's `Documents` one), and
+//!   log.html says where (`bb_app::memory_snapshot`, `docs/memory-snapshots.md`).
 //!   `--memory-snapshot-v8` adds V8's heap snapshot of the page (100 MB and more, with the
 //!   page's text), with the `ui` feature.
 //! - Profiling the frame (see `parity/perf/frame_breakdown.py`): `BB_FRAME_TIMES=PATH` writes
@@ -154,9 +157,10 @@ impl From<String> for Failure {
 	}
 }
 
-/// The options, Steam's, the log folder (`None`: the system has no data folder), and
-/// the folders for the lookup. The options' data folder is left for the lookup.
-fn options() -> Result<(app::Options, SteamOptions, Option<PathBuf>, DataArguments), String> {
+/// The options, Steam's, the log folder (`None`: no folder for it, see
+/// `bb_app::logs::folder`), and the folders for the lookup. The options' data folder is
+/// left for the lookup.
+fn options() -> Result<(app::Options, SteamOptions, Option<bb_app::logs::folder::Chosen>, DataArguments), String> {
 	let mut steam = SteamOptions::from_env();
 	let mut data = DataArguments::default();
 	let mut options = app::Options {
@@ -177,10 +181,10 @@ fn options() -> Result<(app::Options, SteamOptions, Option<PathBuf>, DataArgumen
 		steam: None,
 		cef_log: None,
 		fps: false,
-		logs_dir: None,
+		snapshots_dir: None,
 		memory_snapshot_v8: false,
 	};
-	let mut logs = squirrel_bb::platform::logs_dir();
+	let mut logs = None;
 	let mut args = std::env::args().skip(1);
 	while let Some(arg) = args.next() {
 		let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -235,7 +239,7 @@ fn options() -> Result<(app::Options, SteamOptions, Option<PathBuf>, DataArgumen
 			_ => return Err(format!("unknown argument {arg}")),
 		}
 	}
-	Ok((options, steam, logs, data))
+	Ok((options, steam, bb_app::logs::folder::choose(bb_app::logs::folder::inputs(logs)), data))
 }
 
 /// How a run ended without an error.
@@ -294,11 +298,11 @@ fn main() -> ExitCode {
 	let mut data_dir = None;
 	let mut run = || -> Result<Ended, Failure> {
 		let (mut options, steam, log_dir, data) = options().map_err(Failure::Arguments)?;
-		if let Some(dir) = log_dir {
-			match bb_app::logs::Logs::start(&dir) {
+		if let Some(chosen) = log_dir {
+			match bb_app::logs::Logs::start_in(&chosen) {
 				Ok(started) => {
 					options.cef_log = Some(started.cef_log());
-					options.logs_dir = started.dir().map(Path::to_path_buf);
+					options.snapshots_dir = started.dir().map(|used| chosen.snapshots_dir(used));
 					logs = Some(started);
 				}
 				Err(e) => eprintln!("no log file: {e}"),

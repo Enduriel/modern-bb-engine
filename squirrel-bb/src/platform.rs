@@ -42,8 +42,9 @@ pub fn original_save_fixtures() -> Option<PathBuf> {
 	std::env::var_os("BB_ORIGINAL_SAVES").map(PathBuf::from)
 }
 
-/// Our folder in the system's data folder.
-const FOLDER: &str = "battle-brothers-modern";
+/// Our folder's name: in the system's data folder, and (bb's log on Windows) in the
+/// original's `Documents/Battle Brothers`.
+pub const FOLDER: &str = "battle-brothers-modern";
 
 /// The saves' folder of this engine's own: `$BB_SAVES_DIR` (set and not empty), else
 /// [`own_saves_dir`]. Never the original's: `bb` itself defaults to the original's
@@ -62,11 +63,11 @@ pub fn own_saves_dir() -> Option<PathBuf> {
 	Some(data_home()?.join(FOLDER).join("savegames"))
 }
 
-/// Where this engine keeps its log (`log.html`, CEF's `cef.log`, and `logs/` with the
-/// earlier sessions' logs): `$BB_LOGS_DIR`, else our folder in the per-user data folder
-/// (beside `savegames`). Never the original's folder.
-pub fn logs_dir() -> Option<PathBuf> {
-	std::env::var_os("BB_LOGS_DIR").map(PathBuf::from).or_else(|| Some(data_home()?.join(FOLDER)))
+/// Our folder in the per-user data folder (beside `savegames`): where `bb` keeps its log
+/// (`log.html`, CEF's `cef.log`, and `logs/` with the earlier sessions' logs) when the
+/// original's folder isn't used for it (`bb_app::logs::folder`).
+pub fn own_logs_dir() -> Option<PathBuf> {
+	Some(data_home()?.join(FOLDER))
 }
 
 #[cfg(windows)]

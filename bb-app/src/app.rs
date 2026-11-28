@@ -75,8 +75,9 @@ pub struct Options {
 	pub cef_log: Option<PathBuf>,
 	/// The FPS display shown from the start (`--fps`); otherwise as the settings say.
 	pub fps: bool,
-	/// bb's log folder (log.html's), where memory snapshots go (`bb_app::memory_snapshot`).
-	pub logs_dir: Option<PathBuf>,
+	/// Where memory snapshots go (`bb_app::memory_snapshot`): bb's log folder, or its
+	/// own folder when the log is in the original's (`bb_app::logs::folder::Chosen`).
+	pub snapshots_dir: Option<PathBuf>,
 	/// Memory snapshots take V8's heap snapshot of the page too (`--memory-snapshot-v8`).
 	pub memory_snapshot_v8: bool,
 }
@@ -592,7 +593,7 @@ impl App {
 			keys_down: HashMap::new(),
 			steam: self.options.steam.clone(),
 			frame_times: FrameTimes::from_env(),
-			snapshots: MemorySnapshots::new(self.options.logs_dir.clone(), self.options.memory_snapshot_v8),
+			snapshots: MemorySnapshots::new(self.options.snapshots_dir.clone(), self.options.memory_snapshot_v8),
 			taken_keys: HashSet::new(),
 			test_snapshot_key: std::env::var("BB_TEST_MEMORY_SNAPSHOT_KEY").ok().and_then(|v| v.parse().ok()),
 		};

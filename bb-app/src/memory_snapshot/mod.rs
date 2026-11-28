@@ -1,7 +1,8 @@
 //! A memory snapshot of the running game, for analysis outside it: asked for by the
 //! hotkey Ctrl+Shift+F11 or, on Linux and macOS, the signal `SIGUSR1` ([`trigger`]), it
-//! writes a folder `memory-<time>/` in bb's log folder (where log.html is), and log.html
-//! says where. Nothing of it runs until asked.
+//! writes a folder `memory-<time>/` in bb's log folder (where log.html is; bb's own
+//! folder when the log is in the original's, see `crate::logs::folder::Chosen`), and
+//! log.html says where. Nothing of it runs until asked.
 //!
 //! The folder:
 //! - `summary.txt`: everything below in words, for a person;
@@ -104,7 +105,7 @@ struct Pending {
 
 /// The snapshots: asked for, taken, written.
 pub struct MemorySnapshots {
-	/// bb's log folder, where the snapshots go (none: they can't be taken).
+	/// Where the snapshots go: bb's log folder, or its own (none: they can't be taken).
 	logs: Option<PathBuf>,
 	/// Whether Chromium's part takes V8's heap snapshot too (`--memory-snapshot-v8`).
 	#[cfg_attr(not(feature = "ui"), allow(dead_code))]

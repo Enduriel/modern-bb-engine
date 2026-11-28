@@ -1,7 +1,8 @@
 //! log.html: the log the original keeps (`Documents/Battle Brothers/log.html`), in its
 //! format, for players, modders and their tools ([`format`] has the markup). Ours lives
-//! in our own folder (`battle-brothers-modern/` in the system's data folder, see
-//! [`platform::logs_dir`](crate::platform::logs_dir)), never the original's.
+//! in a folder of its own (`battle-brothers-modern/`: in the original's `Documents/Battle
+//! Brothers` on Windows, else in the system's data folder; `bb_app::logs::folder`), never
+//! the original's file.
 //!
 //! The log is process-wide: the scripts' `logInfo` and kin, uncaught script errors, the
 //! engine's own lines and the page's errors all go to the one open [`HtmlLog`]. Without

@@ -13,16 +13,29 @@
 
 use std::path::{Path, PathBuf};
 
+/// The original's own folder in the Documents folder `documents`: `Battle Brothers`,
+/// where its `config.cfg`, `log.html` and `savegames` are.
+pub fn folder_in(documents: &Path) -> PathBuf {
+	documents.join("Battle Brothers")
+}
+
 /// The savegames folder in the Documents folder `documents`.
 fn in_documents(documents: PathBuf) -> PathBuf {
-	documents.join("Battle Brothers").join("savegames")
+	folder_in(&documents).join("savegames")
+}
+
+/// The original's own folder on Windows (`Battle Brothers` in the Documents known
+/// folder), or why the shell gave none. bb's log goes in it too (`bb_app::logs::folder`).
+#[cfg(windows)]
+pub fn folder() -> Result<PathBuf, String> {
+	Ok(folder_in(&super::documents::documents_dir()?))
 }
 
 /// The original's savegames folder for the install whose data folder is `data_dir`,
 /// or why there's none for it.
 #[cfg(windows)]
 pub fn savegames_dir(_data_dir: &Path) -> Result<PathBuf, String> {
-	Ok(in_documents(super::documents::documents_dir()?))
+	Ok(folder()?.join("savegames"))
 }
 
 #[cfg(target_os = "macos")]

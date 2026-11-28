@@ -1,6 +1,10 @@
 //! `bb`'s log files ([`Logs`]): log.html in the original's format, and CEF's cef.log
-//! beside it, in `battle-brothers-modern/` in the system's data folder (or `--logs DIR`);
-//! the earlier sessions' kept as zips in `logs/` there (see `bb_engine::log_files`).
+//! beside it, in the folder [`folder`] chooses (`battle-brothers-modern/` in the
+//! original's `Documents\Battle Brothers` on Windows, in the system's data folder
+//! elsewhere, or `--logs DIR`); the earlier sessions' kept as zips in `logs/` there (see
+//! `bb_engine::log_files`).
+
+pub mod folder;
 
 use std::path::{Path, PathBuf};
 
@@ -20,8 +24,32 @@ impl Logs {
 	/// first lines are the original's (its write path) and ours (the engine's version).
 	/// Problems archiving are reported (the old logs stay where they were).
 	pub fn start(dir: &Path) -> Result<Logs, String> {
+		Ok(Logs::begin(Logs::open(dir)?, dir, None))
+	}
+
+	/// [`Logs::start`] in the folder `chosen` names, else in its fallback, the log then
+	/// saying why (a warning after its first lines).
+	pub fn start_in(chosen: &folder::Chosen) -> Result<Logs, String> {
+		let problem = match Logs::open(&chosen.dir) {
+			Ok(files) => return Ok(Logs::begin(files, &chosen.dir, None)),
+			Err(problem) => problem,
+		};
+		let Some(fallback) = &chosen.fallback else { return Err(problem) };
+		let files = Logs::open(fallback).map_err(|e| format!("{problem}; and {e}"))?;
+		let told = format!("The log could not be kept in {} ({problem}); it is in {} instead", chosen.dir.display(), fallback.display());
+		Ok(Logs::begin(files, fallback, Some(&told)))
+	}
+
+	/// The log files in `dir`, and the page opened.
+	fn open(dir: &Path) -> Result<LogFiles, String> {
 		let files = LogFiles::start(dir).map_err(|e| format!("the log folder {}: {e}", dir.display()))?;
 		html_log::open(&files.html, TITLE).map_err(|e| format!("{}: {e}", files.html.display()))?;
+		Ok(files)
+	}
+
+	/// The first lines in the page `files` opened in `dir`, `fell_back` (why the log isn't
+	/// where it was to be) among them.
+	fn begin(files: LogFiles, dir: &Path, fell_back: Option<&str>) -> Logs {
 		// The log's paths show the home folder as `%USERPROFILE%` or `~`; a Documents
 		// moved off it (another drive) gets its own placeholder.
 		#[cfg(windows)]
@@ -30,6 +58,10 @@ impl Logs {
 		}
 		html_log::line(Class::Info, "Core", format!("Using write path: {}", dir.display()));
 		html_log::line(Class::Info, "Core", format!("Engine: battle-brothers-modern {}", env!("CARGO_PKG_VERSION")));
+		if let Some(told) = fell_back {
+			eprintln!("log: {told}");
+			html_log::engine(Class::Warning, "Core", told);
+		}
 		for problem in &files.problems {
 			html_log::engine(Class::Warning, "Core", &format!("An earlier log could not be archived and was left in place: {problem}"));
 		}
@@ -49,7 +81,7 @@ impl Logs {
 			}
 			report(info);
 		}));
-		Ok(Logs { files })
+		Logs { files }
 	}
 
 	/// The folder of the logs.
