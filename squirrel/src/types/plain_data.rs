@@ -168,4 +168,26 @@ mod tests {
 		assert!(bad.starts_with("data.x[0].x[0]") && bad.ends_with("[0] is a function"), "{bad}");
 		assert_eq!(bad.matches(".x").count(), 50, "{bad}");
 	}
+
+	/// Making room can move the stack, and with it the locals that closures of the
+	/// calling function captured (its open outer values): they must be found again.
+	#[test]
+	fn making_room_keeps_the_callers_captured_locals() {
+		let mut vm = SQVM::new(64);
+		let check = vm.make_closure(move |vm: &SQVM, v: Retained| v.0.plain_data_problem(vm, "data").is_none());
+		SqTable::root(&vm).set("check", check);
+		vm.run_script(
+			"local n = 0;
+			local bump = function() { n++; return n; };
+			local deep = 1;
+			for (local i = 0; i < 200; i++) deep = [deep];
+			assert(check(deep));
+			assert(bump() == 1 && bump() == 2);
+			assert(n == 2);
+			n = 10;
+			assert(bump() == 11);",
+			"t",
+		)
+		.expect("the captured local is still the function's own");
+	}
 }
