@@ -314,6 +314,13 @@ fn main() -> ExitCode {
 			}
 		}
 		let mut settings = load_settings(&options);
+		// A settings file that is there but can't be read (see `bb_app::settings`): none
+		// of it is in use, which the player who wrote it has to be told.
+		if let Some(told) = settings.unreadable() {
+			eprintln!("settings: {told}");
+			squirrel_bb::html_log::engine(squirrel_bb::html_log::Class::Warning, "Settings", &told);
+			bb_app::requirements::dialog::show("Battle Brothers", &told);
+		}
 		let chosen = data.chosen.or_else(|| settings.chosen_data_dir());
 		options.data_dir = match bb_app::install::find(data.data, chosen) {
 			Ok(install) => install.data_dir,

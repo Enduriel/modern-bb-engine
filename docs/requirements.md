@@ -36,6 +36,13 @@ example `install.data_dir = C:\GOG Games\Battle Brothers\data`. The file is
 `~/Library/Application Support` on macOS, and in `$XDG_CONFIG_HOME` (else `~/.config`)
 on Linux; bb reads it at its next start. The window shows the file's full path.
 
+The file is plain text: UTF-8, with or without a byte order mark, or UTF-16 with one
+(what Windows PowerShell's `>` writes). A file in any other encoding (an older Notepad's
+ANSI, with a letter beyond ASCII in it) isn't read: bb says so in a message box as it
+starts, with the line it stopped at, and starts without the file's settings. bb never
+writes over such a file. When it next saves its settings it first renames yours to
+`settings.cfg.unreadable`.
+
 The log (`log.html` and stderr) says which folder was used and where it came from:
 `install: the game's data: … (from Steam)`. A folder found in Steam is found again at
 every start, so a game Steam moved to another library is followed. Only a folder the
