@@ -283,7 +283,7 @@ else
 }
 ```
 
-## Transpiler hooks: changing a function's code (`ModernEngine.Transpiler`, 0.4.0)
+## Transpiler hooks: changing a function's code (`mod.transpile`, 0.4.0)
 
 Hook frameworks wrap a function: your code runs before or after it. A transpiler changes
 the function itself, like Harmony's transpilers: a value in the middle of it, a call
@@ -298,30 +298,32 @@ and every wrapper Modern Hooks or mod_hooks puts around it. There is no wrapper 
 cost per call.
 
 The original game has none of this, so a mod that uses it requires the modern engine
-(see the first section).
+(see the first section). Registering is a method of Modern Hooks' mod objects,
+`mod.transpile`, so it needs Modern Hooks; the helpers for writing transpilers (listing
+and disassembling a script's functions, the opcodes) are in `::ModernEngine.Transpiler`.
 
 ```squirrel
 // scripts/!mods_preload/mod_my_mod.nut
 local mod = ::Hooks.register("mod_my_mod", "1.0.0", "My Mod");
 mod.require("mod_modern_engine >= 0.4.0");
 mod.queue(function() {
-	::ModernEngine.Transpiler.add("mod_my_mod", "scripts/skills/actives/slash", "onUse", function( _code ) {
+	mod.transpile("scripts/skills/actives/slash", "onUse", function( _code ) {
 		// The 0.25 the function multiplies by becomes 0.4 (other uses of 0.25 stay).
-		_code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(0.4);
+		_code.matcher().find(::ModernEngine.Transpiler.Op.Load, { literal = 0.25 }).setLiteral(0.4);
 		// Before the call to getHitchance, call our own function with two of the
 		// function's locals.
 		_code.matcher()
-			.find(::ModernEngine.Op.Call, { callee = "getHitchance" })
+			.find(::ModernEngine.Transpiler.Op.Call, { callee = "getHitchance" })
 			.insertBefore(_code.callHook(::MyMod.onBeforeHitchance, ["this", "_targetTile"]));
 	});
-});
+}, ::Hooks.QueueBucket.First);
 ```
 
 ### Registering
 
-`::ModernEngine.Transpiler.add(modID, script, function, transpiler)`:
+`mod.transpile(script, function, transpiler)`, on the mod object `::Hooks.register`
+returns:
 
-- `modID`: your mod's id. Errors name it.
 - `script`: the script's path, as `this.new` takes it (`"scripts/skills/actives/slash"`).
   Your mod's own scripts work too.
 - `function`: which function in that script (see "Naming a function" below).
@@ -329,15 +331,32 @@ mod.queue(function() {
   `_code`'s methods; what it returns is ignored. `_code` can only be used until the
   transpiler returns.
 
-`add` throws if the script has already loaded ("register transpilers before it loads"),
-if there is no such script, or if `function` names no function there or several (the
-error lists the functions there are). A script loads when something first includes it
-or makes one of its classes, so register early: in `!mods_preload`, or in a Modern Hooks
-queue function. A script another mod already used by then has loaded, and `add` says
-so.
+`transpile` throws if there is no such script, if `function` names no function there or
+several (the error lists the functions there are), or if the script has already loaded:
+a transpiler changes a script's code as it loads, never after.
 
-Several transpilers can change one function. They run in the order they were added, each
-on what the one before it left, so mods change it in their Modern Hooks load order.
+**Register in a queue function of `::Hooks.QueueBucket.First`**, as in the example. A
+script loads when something first includes it or makes one of its classes, and mods'
+queue functions in later buckets do: in a typical modded game, mods' Normal queue
+functions load vanilla UI screens (`scripts/ui/screens/ui_module`, the stronghold
+screen). By the First bucket every mod's preload file has run and no mod has loaded
+anything yet; nearly all of the game's scripts load later still, after the queue. A
+queue function, not your preload file's top level, also keeps the original game right:
+there `transpile` doesn't exist, and `require` has to stop the game with Modern Hooks'
+popup before your code calls it.
+
+When a script has already loaded, the error says what loaded it and when:
+
+```
+mod_my_mod: transpile("scripts/ui/screens/ui_module", "connect"): "scripts/ui/screens/ui_module" has already loaded (by scripts/mods/mod_x/hooks.nut:12) during Modern Hooks' queue; call mod.transpile in a queue function of ::Hooks.QueueBucket.First
+```
+
+The scripts that run before any mod's code (`preload.nut`, everything in
+`scripts/config/` and `scripts/dlc/`) can never be changed this way; their error says so.
+Their functions sit in tables you can replace directly.
+
+Several transpilers can change one function. They run in the order they were registered,
+each on what the one before it left; in a queue bucket that is Modern Hooks' load order.
 
 ### Naming a function
 
@@ -363,7 +382,7 @@ To see what there is, without loading the script:
 
 - `::ModernEngine.Transpiler.listFunctions(script)` returns an array of
   `{ path, name, line, params }`, one for each function in the script, in source order:
-  `path` is the name `add` takes, `name` the declared name (`null` when anonymous),
+  `path` is the name `transpile` takes, `name` the declared name (`null` when anonymous),
   `line` the source line it starts on, `params` its parameters' names (`this` first).
   `line` is the original source's line, which the decompiled scripts' line numbers can
   differ from.
@@ -380,10 +399,10 @@ so they don't count as loading it.
 The code is a list of instructions, numbered from 0. An instruction is a table:
 
 ```squirrel
-{ op = ::ModernEngine.Op.Load, a = 3, b = 0, c = 0, d = 0, target = null }
+{ op = ::ModernEngine.Transpiler.Op.Load, a = 3, b = 0, c = 0, d = 0, target = null }
 ```
 
-`op` is the opcode (`::ModernEngine.Op` holds them by name; the name itself, `"Load"`,
+`op` is the opcode (`::ModernEngine.Transpiler.Op` holds them by name; the name itself, `"Load"`,
 works too), `a` to `d` its four operands, and `target`, for an instruction that jumps,
 the number of the instruction it jumps to. Read back (`get`), it also has `line`, the
 source line the instruction reports in errors, and `literal`, the value of the literal
@@ -417,14 +436,17 @@ front of an instruction reports its source line; code inserted after one, that o
 | `getScript()`, `getFunction()` | What this is the code of |
 
 A filter is a table with any of: `a`, `b`, `c`, `d` (that operand's value), `literal`
-(the value of a literal the instruction reads), `callee` (for a `Call`: the name of the
+(the value of a literal the instruction reads; give `null` for the opcode to find any
+instruction reading it, since the compiler often loads two literals with one `DLoad`:
+`this.m.Name = "Slash"` is one), `callee` (for a `Call`: the name of the
 function it calls, when it was looked up by name, as `this.getHitchance(…)`,
 `getHitchance(…)` and `::Math.rand(…)` are), `target` (the instruction a jump goes to).
 
 A matcher walks the code from the start. `find(op, filter = null)` moves it to the next
 instruction that matches, after the one it found last, and throws when there is none.
 Then: `get()`, `set(instruction)`, `pos()` (its number), `setLiteral(value)` (gives that
-instruction a literal of its own: others that read the old one keep it),
+instruction a literal of its own: others that read the old one keep it; in a `DLoad`,
+the one the find's `literal` filter matched),
 `insertBefore(instructions, takeJumps = false)`, `insertAfter(instructions)`, and
 `remove()`. Each returns the matcher, so calls chain. A matcher keeps to the instruction
 it found while `_code` inserts or removes others; once that instruction is removed, its
@@ -462,7 +484,7 @@ the functions declared in it, and whether it is a generator or takes `...`.
 Opcodes are the VM's. A later engine may change them; this section will say so, and
 which release did. `rN` is a register, `lit` a literal's index, `→` a jump.
 
-| `ModernEngine.Op` | `a` | `b` | `c` | `d` | Does |
+| `ModernEngine.Transpiler.Op` | `a` | `b` | `c` | `d` | Does |
 | --- | --- | --- | --- | --- | --- |
 | `Line` (0) | | line | | | Marks a line for the debugger |
 | `Load` (1) | rA | lit | | | rA = literal |
