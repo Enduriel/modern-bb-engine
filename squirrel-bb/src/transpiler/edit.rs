@@ -306,13 +306,8 @@ impl Edit {
 	}
 
 	/// The instructions in `array` (each a table), to go at `at`.
-	pub(crate) fn instrs_from_array(&self, vm: &SQVM, array: &SqStrongRef, at: usize) -> Result<Vec<Instr>, String> {
-		let items: Vec<SqStrongRef> = match array.as_array(vm) {
-			Some(a) => a.to_vec::<SqStrongRef>(),
-			None if array.as_table(vm).is_some() => vec![array.clone()],
-			None => return Err("give an instruction table or an array of them".to_string()),
-		};
-		items.iter().map(|t| self.instr_from_table(vm, t, at, None)).collect()
+	pub(crate) fn instrs_from_array(&self, vm: &SQVM, array: &SqArray, at: usize) -> Result<Vec<Instr>, String> {
+		array.to_vec::<SqStrongRef>().iter().map(|t| self.instr_from_table(vm, t, at, None)).collect()
 	}
 
 	/// Whether instruction `i` matches `op` (any when `None`) and every key of `filter`.

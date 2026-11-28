@@ -90,6 +90,11 @@ fn mistakes_throw_with_a_reason() {
 	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", { For = "cinzel_30" })"#).contains("cinzel_30"));
 	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", { Scripts = ["Han", "Klingon"] })"#).contains("Klingon"));
 	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", { Priority = "high" })"#).contains("Priority"));
+	// The options are left out or a table: the VM checks the count and the type.
+	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", null)"#).contains("parameter 2 has an invalid type 'null' ; expected: 'table'"));
+	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", "Han")"#).contains("parameter 2 has an invalid type 'string' ; expected: 'table'"));
+	assert!(error(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", {}, {})"#).contains("wrong number of parameters"));
+	assert!(error(r#"::ModernEngine.registerFont()"#).contains("wrong number of parameters"));
 	assert!(engine.font_registrations(0).is_empty(), "nothing kept");
 	engine
 		.run_script(r#"::ModernEngine.registerFont("gfx/mod_cn/fonts/han.otf", { For = ["FreeUniversal-Regular", "cinzel_20"] });"#, "mod")

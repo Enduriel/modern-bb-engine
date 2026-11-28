@@ -588,6 +588,78 @@ fn preview_runs_a_transpiler_without_loading_anything() {
 	assert_eq!(float(&engine, "::skill.getChance()"), 0.25);
 }
 
+#[test]
+fn code_methods_check_their_arguments() {
+	// Each transpiler calls one method wrongly; each error is reported, the function left
+	// alone. Optional arguments may be left out or given as null.
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			local bad = [
+				@(c) c.find(::ModernEngine.Transpiler.Op.Load, 5),          // a filter is a table
+				@(c) c.find("Load", null, "a"),                              // from is an integer
+				@(c) c.find(true),                                           // an opcode, its name or null
+				@(c) c.remove(0, 1, 2),                                      // at most two
+				@(c) c.insertBefore(0, { op = 1 }),                          // instructions are an array
+				@(c) c.callHook(5),                                          // a function
+				@(c) c.callHook(function() {}, [], 2.5),                     // a register or a name
+				@(c) c.registerOf(1),                                        // a local's name
+			];
+			// The asking and calls methods too.
+			bad.extend([
+				@(c) c.has("Load", 5),                                       // a filter is a table
+				@(c) c.findAll(null, null, "two"),                           // a count is an integer
+				@(c) c.lastWriteOf(2.5, 0),                                  // a register or a name
+				@(c) c.skip(5),                                              // a reason is a string
+				@(c) c.matcher().tryFind(true),                              // an opcode, its name or null
+				@(c) c.matcher().findCall(5),                                // a name
+			]);
+			// An opcode number that isn't one is the conversion's error, after the mask.
+			bad.push(@(c) c.find(250));
+			// 255 is "no register" in the VM's operands.
+			bad.push(@(c) c.lastWriteOf(255, 0));
+			// A matcher inserts an array of instructions too, not one.
+			bad.push(@(c) c.matcher().find(null).insertAfter({ op = "LoadInt", a = 0, b = 1 }));
+			foreach (i, f in bad)
+				::Hooks.register("mod_" + i, "1.0.0", "mod_" + i).transpile("scripts/skills/slash", "getChance", f);
+			::Hooks.register("mod_ok", "1.0.0", "mod_ok").transpile("scripts/skills/slash", "getChance", function( _code ) {
+				_code.findAll();
+				_code.findAll(null, null);
+				_code.find(null, null, 0);
+				_code.matcher().find(null).get();
+			});
+			"#,
+			"mods",
+		)
+		.expect("registers");
+	engine.include("scripts/skills/slash").expect("loads anyway");
+	let errors = engine.modules().transpiler_errors();
+	let wants = [
+		"parameter 2 has an invalid type 'integer' ; expected: 'null|table'",
+		"parameter 3 has an invalid type 'string' ; expected: 'null|integer'",
+		"parameter 1 has an invalid type 'bool' ; expected: 'null|integer|string'",
+		"wrong number of parameters",
+		"parameter 2 has an invalid type 'table' ; expected: 'array'",
+		"parameter 1 has an invalid type 'integer' ; expected: 'function",
+		"parameter 3 has an invalid type 'float' ; expected: 'null|integer|string'",
+		"parameter 1 has an invalid type 'integer' ; expected: 'string'",
+		"parameter 2 has an invalid type 'integer' ; expected: 'null|table'",
+		"parameter 3 has an invalid type 'string' ; expected: 'null|integer'",
+		"parameter 1 has an invalid type 'float' ; expected: 'integer|string'",
+		"parameter 1 has an invalid type 'integer' ; expected: 'string'",
+		"parameter 1 has an invalid type 'bool' ; expected: 'null|integer|string'",
+		"parameter 1 has an invalid type 'integer' ; expected: 'string'",
+		"parameter 1: no opcode 250",
+		"no register 255 (0 to 254)",
+		"parameter 1 has an invalid type 'table' ; expected: 'array'",
+	];
+	assert_eq!(errors.len(), wants.len(), "{errors:#?}");
+	for (error, want) in errors.iter().zip(wants) {
+		assert!(error.contains(want), "{error}\n  wanted: {want}");
+	}
+}
+
 /// Scripts as source text, and some as this VM's bytecode (as a `.cnut` file loads).
 struct SourceAndBytecode {
 	source: HashMap<&'static str, &'static str>,

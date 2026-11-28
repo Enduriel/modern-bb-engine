@@ -5,8 +5,9 @@
 //! It has no version: the engine registers itself with Modern Hooks as the mod
 //! `mod_modern_engine` at its release version (`engine_scripts`), and mods compare that
 //! as they compare any mod's version.
-//! - `ModernEngine.registerFont(path, options = null)`: a font file in the game's files
-//!   (a mod's zip included) for engine-drawn text the bitmap fonts can't draw:
+//! - `ModernEngine.registerFont(path [, options])`: a font file in the game's files
+//!   (a mod's zip included) for engine-drawn text the bitmap fonts can't draw. The
+//!   options, left out or a table (not `null`):
 //!   - `For`: the vanilla fonts it stands in for, a name or an array of them: bitmap
 //!     fonts ([`BITMAP_FONTS`]; each also names its typeface on the UI's page) or the
 //!     page's font families ([`UI_FAMILIES`]); or `"*"` (the default) for all;
@@ -23,7 +24,7 @@
 
 use std::rc::Rc;
 
-use squirrel::{SQVM, SqRef, SqTable, Variadic};
+use squirrel::{Optional, SQVM, SqRef, SqTable};
 use unicode_script::Script;
 
 use crate::font_file::{family_name, is_font};
@@ -150,11 +151,8 @@ pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedSt
 	let register_font = {
 		let state = state.clone();
 		// registerFont(path [, options]): the options are a table.
-		vm.make_closure(move |vm: &SQVM, path: &str, Variadic(options): Variadic<SqTable>| -> Result<String, String> {
-			if options.len() > 1 {
-				return Err("registerFont(path [, options]): wrong number of parameters".to_string());
-			}
-			register(vm, &state, path, options.into_iter().next())
+		vm.make_closure(move |vm: &SQVM, path: &str, Optional(options): Optional<SqTable>| -> Result<String, String> {
+			register(vm, &state, path, options)
 		})
 	};
 	let transpiler = crate::transpiler::install(vm, state);

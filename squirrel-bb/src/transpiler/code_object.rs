@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use squirrel::bytecode::{Code, InstrId, Op, disasm};
-use squirrel::{ClassBuilder, Retained, SQVM, SqArray, SqClass, SqRef, SqStrongRef, SqTable, Variadic};
+use squirrel::{ClassBuilder, FromArg, Optional, Retained, SQVM, SqArray, SqClass, SqRef, SqStrongRef, SqTable};
 
 use super::edit::Edit;
 
@@ -86,36 +86,28 @@ fn with<R>(edit: &Shared, label: &str, f: impl FnOnce(&mut Edit) -> Result<R, St
 	f(edit)
 }
 
-/// Arguments of a method with optional ones: at most `max`, at least `min`; a
-/// missing one and `null` both read as `None`.
-fn optional<const MAX: usize>(args: Variadic<Retained>, name: &str, min: usize) -> Result<[Option<SqStrongRef>; MAX], String> {
-	let n = args.0.len();
-	if n < min || n > MAX {
-		return Err(format!("{name} takes {min} to {MAX} arguments, not {n}"));
-	}
-	let mut given = args.0.into_iter();
-	Ok(std::array::from_fn(|_| given.next().map(|a| a.0)))
+/// A filter argument (a table, or left out or null) as the matcher keeps it.
+fn filter_of(filter: Optional<Option<SqTable>>) -> Option<Retained> {
+	filter.flatten().map(|t| Retained(t.to_strong()))
 }
 
-/// An optional argument as a value, `None` for null.
-fn value<'a>(vm: &'a SQVM, arg: &Option<SqStrongRef>) -> Option<SqRef<'a>> {
-	arg.as_ref().and_then(|a| a.get_value::<SqRef>(vm)).filter(|v| !matches!(v, SqRef::Null))
-}
+/// An opcode argument: a `ModernEngine.Transpiler.Op` value, its name, or null for any.
+struct OpArg(Option<Op>);
 
-fn int(vm: &SQVM, arg: &Option<SqStrongRef>, what: &str) -> Result<Option<i64>, String> {
-	match value(vm, arg) {
-		None => Ok(None),
-		Some(SqRef::Integer(i)) => Ok(Some(i)),
-		Some(other) => Err(format!("{what} is an integer, not {}", super::edit::ref_text(&other))),
+impl FromArg for OpArg {
+	const MASK: &'static str = "o|i|s";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		op_of(value.get_value::<SqRef>(vm)).map(OpArg)
 	}
 }
 
-/// A filter argument: a table, or `None`.
-fn filter_of(vm: &SQVM, arg: Option<SqStrongRef>) -> Result<Option<Retained>, String> {
-	match value(vm, &arg) {
-		None => Ok(None),
-		Some(SqRef::Table(_)) => Ok(arg.map(Retained)),
-		Some(other) => Err(format!("a filter is a table, not {}", super::edit::ref_text(&other))),
+/// A register argument: its number, or the name of the local in it.
+struct Register(SqStrongRef);
+
+impl FromArg for Register {
+	const MASK: &'static str = "i|s";
+	fn from_arg(_vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		Ok(Register(value))
 	}
 }
 
@@ -201,20 +193,22 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 				e.instr_table(vm, i)
 			})
 		})
-		.method("set", |c: &mut CodeObject, vm: &SQVM, i: i64, table: Retained| -> Result<(), String> {
+		.method("set", |c: &mut CodeObject, vm: &SQVM, i: i64, table: SqTable| -> Result<(), String> {
+			let table = table.to_strong();
 			with(&c.edit, &c.label(), |e| {
 				let i = e.check_index(i)?;
 				let base = e.code.get(i).cloned();
-				let instr = e.instr_from_table(vm, &table.0, i, base.as_ref())?;
+				let instr = e.instr_from_table(vm, &table, i, base.as_ref())?;
 				*e.code.get_mut(i).expect("checked") = instr;
 				Ok(())
 			})
 		})
-		.method("find", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<i64, String> {
-			let [op, filter, from] = optional::<3>(args, "find(op, filter = null, from = 0)", 1)?;
-			let op = op_of(value(vm, &op))?;
-			let filter = filter_of(vm, filter)?;
-			let from = int(vm, &from, "from")?;
+		// find(op, filter = null, from = 0)
+		.method(
+			"find",
+			|c: &mut CodeObject, vm: &SQVM, OpArg(op): OpArg, filter: Optional<Option<SqTable>>, from: Optional<Option<i64>>| -> Result<i64, String> {
+			let filter = filter_of(filter);
+			let from = from.flatten();
 			let label = c.label();
 			with(&c.edit, &label, |e| {
 				let from = from.unwrap_or(0).max(0) as usize;
@@ -223,12 +217,15 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 					.map(|i| i as i64)
 					.ok_or_else(|| format!("no {} in {label} {place}", describe(op, &filter, vm)))
 			})
-		})
-		.method("findAll", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let [op, filter, count] = optional::<3>(args, "findAll(op = null, filter = null, count = null)", 0)?;
-			let op = op_of(value(vm, &op))?;
-			let filter = filter_of(vm, filter)?;
-			let count = int(vm, &count, "count")?;
+		},
+		)
+		// findAll(op = null, filter = null, count = null)
+		.method(
+			"findAll",
+			|c: &mut CodeObject, vm: &SQVM, op: Optional<OpArg>, filter: Optional<Option<SqTable>>, count: Optional<Option<i64>>| -> Result<SqStrongRef, String> {
+			let op = op.0.and_then(|o| o.0);
+			let filter = filter_of(filter);
+			let count = count.flatten();
 			let label = c.label();
 			with(&c.edit, &label, |e| {
 				let found = find_all(vm, e, op, &filter)?;
@@ -245,11 +242,11 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 				}
 				Ok(out.to_strong())
 			})
-		})
-		.method("has", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<bool, String> {
-			let [op, filter] = optional::<2>(args, "has(op, filter = null)", 1)?;
-			let op = op_of(value(vm, &op))?;
-			let filter = filter_of(vm, filter)?;
+		},
+		)
+		// has(op, filter = null)
+		.method("has", |c: &mut CodeObject, vm: &SQVM, OpArg(op): OpArg, filter: Optional<Option<SqTable>>| -> Result<bool, String> {
+			let filter = filter_of(filter);
 			with(&c.edit, &c.label(), |e| Ok(find(vm, e, op, &filter, 0)?.is_some()))
 		})
 		.method("callInfo", |c: &mut CodeObject, vm: &SQVM, i: i64| -> Result<SqStrongRef, String> {
@@ -262,7 +259,7 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 				Ok(e.call_table(vm, &call))
 			})
 		})
-		.method("lastWriteOf", |c: &mut CodeObject, vm: &SQVM, reg: Retained, before: i64| -> Result<SqStrongRef, String> {
+		.method("lastWriteOf", |c: &mut CodeObject, vm: &SQVM, reg: Register, before: i64| -> Result<SqStrongRef, String> {
 			with(&c.edit, &c.label(), |e| {
 				let before = usize::try_from(before).ok().filter(|&b| b <= e.code.len()).ok_or_else(|| e.no_instruction(before))?;
 				let reg = register(vm, e, &reg.0, before.min(e.code.len().saturating_sub(1)))?;
@@ -272,26 +269,25 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 				})
 			})
 		})
-		.method("insertBefore", |c: &mut CodeObject, vm: &SQVM, i: i64, instrs: Retained| -> Result<i64, String> {
+		.method("insertBefore", |c: &mut CodeObject, vm: &SQVM, i: i64, instrs: SqArray| -> Result<i64, String> {
 			with(&c.edit, &c.label(), |e| {
 				let at = usize::try_from(i).ok().filter(|&i| i <= e.code.len()).ok_or_else(|| e.no_instruction(i))?;
-				let new = e.instrs_from_array(vm, &instrs.0, at)?;
+				let new = e.instrs_from_array(vm, &instrs, at)?;
 				e.code.insert_before(at, new).map_err(|err| err.0)?;
 				Ok(at as i64)
 			})
 		})
-		.method("insertAfter", |c: &mut CodeObject, vm: &SQVM, i: i64, instrs: Retained| -> Result<i64, String> {
+		.method("insertAfter", |c: &mut CodeObject, vm: &SQVM, i: i64, instrs: SqArray| -> Result<i64, String> {
 			with(&c.edit, &c.label(), |e| {
 				let at = e.check_index(i)?;
-				let new = e.instrs_from_array(vm, &instrs.0, at + 1)?;
+				let new = e.instrs_from_array(vm, &instrs, at + 1)?;
 				e.code.insert_after(at, new).map_err(|err| err.0)?;
 				Ok(at as i64 + 1)
 			})
 		})
-		.method("remove", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<(), String> {
-			let [i, count] = optional::<2>(args, "remove(index, count = 1)", 1)?;
-			let i = int(vm, &i, "index")?.ok_or("remove needs an index")?;
-			let count = int(vm, &count, "count")?;
+		// remove(index, count = 1)
+		.method("remove", |c: &mut CodeObject, i: i64, count: Optional<Option<i64>>| -> Result<(), String> {
+			let count = count.flatten();
 			with(&c.edit, &c.label(), |e| {
 				let at = e.check_index(i)?;
 				for _ in 0..count.unwrap_or(1).max(0) {
@@ -309,10 +305,9 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 		.method("allocTemp", |c: &mut CodeObject| -> Result<i64, String> {
 			with(&c.edit, &c.label(), |e| e.code.alloc_temp().map(i64::from).map_err(|err| err.0))
 		})
-		.method("registerOf", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<i64, String> {
-			let [name, at] = optional::<2>(args, "registerOf(name, at = 0)", 1)?;
-			let Some(SqRef::String(name)) = value(vm, &name) else { return Err("registerOf needs a local's name".to_string()) };
-			let at = int(vm, &at, "at")?;
+		// registerOf(name, at = 0)
+		.method("registerOf", |c: &mut CodeObject, name: String, at: Optional<Option<i64>>| -> Result<i64, String> {
+			let at = at.flatten();
 			with(&c.edit, &c.label(), |e| {
 				let at = at.unwrap_or(0).max(0) as usize;
 				e.code.register_of(&name, at).map(i64::from).ok_or_else(|| format!("no parameter or local \"{name}\" alive at instruction {at}"))
@@ -361,20 +356,15 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 					.ok_or_else(|| format!("no literal {} in {label}", super::edit::value_text(vm, &value.0)))
 			})
 		})
-		.method("callHook", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let [function, arguments, into] = optional::<3>(args, "callHook(function, arguments = [], into = null)", 1)?;
-			let function = function.filter(|f| matches!(f.get_value::<SqRef>(vm), Some(SqRef::Other(squirrel::SqObjectType::Closure | squirrel::SqObjectType::NativeClosure))));
-			let function = function.ok_or("callHook calls a function: give one")?;
-			let into = into.filter(|i| !matches!(i.get_value::<SqRef>(vm), Some(SqRef::Null)));
-			with(&c.edit, &c.label(), |e| {
-				let arguments = match arguments.as_ref().map(|a| a.as_array(vm)) {
-					None => Vec::new(),
-					Some(Some(array)) => array.to_vec::<SqStrongRef>(),
-					Some(None) => return Err("callHook's arguments are an array".to_string()),
-				};
-				e.call_hook(vm, &function, &arguments, into)
-			})
-		})
+		// callHook(function, arguments = [], into = null)
+		.method(
+			"callHook",
+			|c: &mut CodeObject, vm: &SQVM, function: SqStrongRef, arguments: Optional<Option<SqArray>>, into: Optional<Option<Register>>| -> Result<SqStrongRef, String> {
+				let arguments = arguments.flatten().map_or_else(Vec::new, |a| a.to_vec::<SqStrongRef>());
+				let into = into.flatten().map(|r| r.0);
+				with(&c.edit, &c.label(), |e| e.call_hook(vm, &function, &arguments, into))
+			},
+		)
 		.method("disassemble", |c: &mut CodeObject, vm: &SQVM| -> Result<String, String> {
 			with(&c.edit, &c.label(), |e| Ok(e.disassemble(vm)))
 		})
@@ -455,17 +445,17 @@ impl Matcher {
 fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 	const NAME: &str = "ModernEngine.Matcher";
 	let class = ClassBuilder::<Matcher>::new(NAME)
-		.method("find", |m: &mut Matcher, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let [op, filter] = optional::<2>(args, "find(op, filter = null)", 1)?;
-			let (op, filter) = (op_of(value(vm, &op))?, filter_of(vm, filter)?);
+		// find(op, filter = null)
+		.method("find", |m: &mut Matcher, vm: &SQVM, OpArg(op): OpArg, filter: Optional<Option<SqTable>>| -> Result<SqStrongRef, String> {
+			let filter = filter_of(filter);
 			let place = m.place();
 			let found = m.find(vm, op, &filter)?.ok_or_else(|| format!("no {} in {} {place}", describe(op, &filter, vm), m.label))?;
 			m.land(vm, found, &filter)?;
 			Ok(vm.this_ref())
 		})
-		.method("tryFind", |m: &mut Matcher, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let [op, filter] = optional::<2>(args, "tryFind(op, filter = null)", 1)?;
-			let (op, filter) = (op_of(value(vm, &op))?, filter_of(vm, filter)?);
+		// tryFind(op, filter = null)
+		.method("tryFind", |m: &mut Matcher, vm: &SQVM, OpArg(op): OpArg, filter: Optional<Option<SqTable>>| -> Result<SqStrongRef, String> {
+			let filter = filter_of(filter);
 			Ok(match m.find(vm, op, &filter)? {
 				Some(found) => {
 					m.land(vm, found, &filter)?;
@@ -495,11 +485,12 @@ fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 			let i = m.at()?;
 			with(&m.edit, &m.label.clone(), |e| e.instr_table(vm, i))
 		})
-		.method("set", |m: &mut Matcher, vm: &SQVM, table: Retained| -> Result<SqStrongRef, String> {
+		.method("set", |m: &mut Matcher, vm: &SQVM, table: SqTable| -> Result<SqStrongRef, String> {
 			let i = m.at()?;
+			let table = table.to_strong();
 			with(&m.edit, &m.label.clone(), |e| {
 				let base = e.code.get(i).cloned();
-				let instr = e.instr_from_table(vm, &table.0, i, base.as_ref())?;
+				let instr = e.instr_from_table(vm, &table, i, base.as_ref())?;
 				*e.code.get_mut(i).expect("found") = instr;
 				Ok(())
 			})?;
@@ -535,18 +526,13 @@ fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 			})?;
 			Ok(vm.this_ref())
 		})
-		.method("insertBefore", |m: &mut Matcher, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let [instrs, take_jumps] = optional::<2>(args, "insertBefore(instructions, takeJumps = false)", 1)?;
-			let instrs = Retained(instrs.ok_or("insertBefore needs instructions")?);
-			let take_jumps = match value(vm, &take_jumps) {
-				None => None,
-				Some(SqRef::Bool(b)) => Some(b),
-				Some(other) => return Err(format!("takeJumps is a bool, not {}", super::edit::ref_text(&other))),
-			};
+		// insertBefore(instructions, takeJumps = false)
+		.method("insertBefore", |m: &mut Matcher, vm: &SQVM, instrs: SqArray, take_jumps: Optional<Option<bool>>| -> Result<SqStrongRef, String> {
+			let take_jumps = take_jumps.flatten();
 			let i = m.at()?;
 			// It stays on the instruction it found, now after the inserted code.
 			with(&m.edit, &m.label.clone(), |e| {
-				let new = e.instrs_from_array(vm, &instrs.0, i)?;
+				let new = e.instrs_from_array(vm, &instrs, i)?;
 				let n = new.len();
 				e.code.insert_before(i, new).map_err(|err| err.0)?;
 				if take_jumps.unwrap_or(false) && n > 0 {
@@ -556,10 +542,10 @@ fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 			})?;
 			Ok(vm.this_ref())
 		})
-		.method("insertAfter", |m: &mut Matcher, vm: &SQVM, instrs: Retained| -> Result<SqStrongRef, String> {
+		.method("insertAfter", |m: &mut Matcher, vm: &SQVM, instrs: SqArray| -> Result<SqStrongRef, String> {
 			let i = m.at()?;
 			let n = with(&m.edit, &m.label.clone(), |e| {
-				let new = e.instrs_from_array(vm, &instrs.0, i + 1)?;
+				let new = e.instrs_from_array(vm, &instrs, i + 1)?;
 				let n = new.len();
 				e.code.insert_after(i, new).map_err(|err| err.0)?;
 				Ok(n)
