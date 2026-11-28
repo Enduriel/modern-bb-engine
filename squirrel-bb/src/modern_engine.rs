@@ -158,5 +158,6 @@ pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedSt
 	let mut table = SqTable::new(vm);
 	table.set("registerFont", register_font);
 	table.set("Transpiler", transpiler);
+	table.set("Op", crate::transpiler::op_table(vm));
 	SqTable::root(vm).set("ModernEngine", table);
 }

@@ -2,8 +2,10 @@
 //! and a transpiler, a script function that rewrites that function's code before the
 //! script loads. For mod authors: `docs/modding.md`, "Transpiler hooks".
 //!
-//! - [`api`]: the script API (`add`, `listFunctions`, `printFunctions`).
-//! - [`code_object`]: the `_code` object a transpiler gets.
+//! - [`api`]: the script API (`add`, `listFunctions`, `printFunctions`,
+//!   `disassemble`) and `ModernEngine.Op`.
+//! - [`code_object`]: the `_code` object a transpiler gets, and its matchers.
+//! - [`edit`]: what that object edits, and instructions as tables.
 //! - [`report`]: how a failed transpiler is reported.
 //!
 //! A target is a script path and a function path (`squirrel::bytecode::path`), two
@@ -14,20 +16,22 @@
 //! puts around it) runs the patched code: there is no wrapper and no cost per call.
 //!
 //! A script that has already loaded can't be a target: `add` throws. A transpiler that
-//! fails (its path names no function, it throws, its output is rejected) is reported to
+//! fails (it throws, or the verifier rejects its output: `squirrel::bytecode::verify`) is reported to
 //! the player ([`report`]) and its function stays as the transpilers before it left it.
 
 mod api;
 mod code_object;
+mod edit;
 mod report;
 
 use std::collections::HashMap;
 
-use squirrel::bytecode::{self, FunctionPath, FunctionProto};
-use squirrel::{SQVM, SqClass, SqStrongRef};
+use squirrel::bytecode::{self, Code, FunctionPath, FunctionProto, disasm};
+use squirrel::{SQVM, SqStrongRef};
 
-pub(crate) use api::install;
-use code_object::CodeObject;
+pub(crate) use api::{install, op_table};
+use code_object::Classes;
+use edit::Edit;
 
 /// One `Transpiler.add`.
 pub(crate) struct Registration {
@@ -36,11 +40,12 @@ pub(crate) struct Registration {
 	pub(crate) transpiler: SqStrongRef,
 }
 
-/// The transpilers registered for scripts not yet loaded, and the class of `_code`.
+/// The transpilers registered for scripts not yet loaded, and the classes of `_code`
+/// and its matchers.
 #[derive(Default)]
 pub(crate) struct Transpilers {
 	by_script: HashMap<String, Vec<Registration>>,
-	code_class: Option<SqClass<CodeObject>>,
+	classes: Option<Classes>,
 	/// Every failure reported so far, as reported.
 	pub(crate) errors: Vec<String>,
 }
@@ -52,6 +57,10 @@ impl Transpilers {
 	}
 }
 
+/// Literals that are objects, by the function they're in (its indices from the
+/// script's top level) and their index.
+type Objects = HashMap<Vec<usize>, Vec<(usize, SqStrongRef)>>;
+
 /// What `include` does with a script's closure when transpilers target it: the
 /// closure its patched code makes. Failures are reported, never raised: the script
 /// loads, with whatever patches succeeded.
@@ -61,12 +70,12 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 	script: &str,
 	closure: SqStrongRef,
 ) -> SqStrongRef {
-	let (registrations, class) = {
+	let (registrations, classes) = {
 		let mut st = state.borrow_mut();
 		let registrations = st.transpilers.by_script.remove(script).unwrap_or_default();
-		(registrations, st.transpilers.code_class.clone())
+		(registrations, st.transpilers.classes.clone())
 	};
-	let Some(class) = class else {
+	let Some(classes) = classes else {
 		return closure;
 	};
 	let fail = |mod_id: &str, function: &str, message: &str| {
@@ -74,7 +83,7 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 		report::show(vm, &text);
 		state.borrow_mut().transpilers.errors.push(text);
 	};
-	let original = match closure.write_closure(vm).map_err(|e| e.to_string()).and_then(|bytes| bytecode::decode(&bytes).map_err(|e| e.to_string())) {
+	let original = match closure.write_closure(vm).and_then(|bytes| bytecode::decode(&bytes).map_err(|e| e.to_string())) {
 		Ok(root) => root,
 		Err(e) => {
 			for r in &registrations {
@@ -84,7 +93,7 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 		}
 	};
 	let mut root = original.clone();
-	let mut changed = false;
+	let mut objects = Objects::new();
 	for r in registrations {
 		let function = r.function.to_string();
 		let indices = match r.function.indices(&root) {
@@ -94,42 +103,61 @@ pub(crate) fn patch<S: crate::source::ScriptSource>(
 				continue;
 			}
 		};
-		match run_one(vm, &class, &r, script, &function, at(&root, &indices).clone()) {
-			Ok(patched) => {
+		let held = objects.get(&indices).cloned().unwrap_or_default();
+		match run_one(vm, &classes, &r, script, &function, at(&root, &indices), held) {
+			Ok((patched, held)) => {
 				*at_mut(&mut root, &indices) = patched;
-				changed = true;
+				objects.insert(indices, held);
 			}
 			Err(message) => fail(&r.mod_id, &function, &message),
 		}
 	}
-	if !changed || root == original {
+	if root == original && objects.values().all(Vec::is_empty) {
 		return closure;
 	}
-	match vm.load_closure(&bytecode::encode(&root)) {
+	let patched = match vm.load_closure(&bytecode::encode(&root)) {
 		Ok(patched) => patched,
 		Err(e) => {
 			fail("(all)", "", &format!("the patched script doesn't load: {e}"));
-			closure
+			return closure;
+		}
+	};
+	for (indices, held) in &objects {
+		for (literal, value) in held {
+			if let Err(e) = patched.set_function_literal(vm, indices, *literal, value) {
+				fail("(all)", "", &format!("a literal of the patched script can't be set: {e}"));
+				return closure;
+			}
 		}
 	}
+	patched
 }
 
-/// Run one transpiler on `function`'s code and give back what it left.
+/// Run one transpiler on `function`'s code, and give back what it left once verified,
+/// with its object literals.
 fn run_one(
 	vm: &SQVM,
-	class: &SqClass<CodeObject>,
+	classes: &Classes,
 	r: &Registration,
 	script: &str,
 	function: &str,
-	proto: FunctionProto,
-) -> Result<FunctionProto, String> {
-	let code = class.instantiate(vm, CodeObject::new(proto, script, function));
-	let result = r.transpiler.call(vm, (code.clone(),));
-	// The object is spent either way: a transpiler that kept it can't change code
-	// that has already loaded.
-	let proto = class.with_payload(vm, &code, CodeObject::finish).flatten();
+	proto: &FunctionProto,
+	objects: Vec<(usize, SqStrongRef)>,
+) -> Result<(FunctionProto, Vec<(usize, SqStrongRef)>), String> {
+	let code = Code::decode(proto).map_err(|e| format!("its code can't be read: {e}"))?;
+	let (object, shared) = classes.code_object(vm, Edit { code, objects }, script, function);
+	let result = r.transpiler.call(vm, (object,));
+	// The object is spent either way: a transpiler that kept it can't change code that
+	// has already loaded.
+	let edit = shared.borrow_mut().take();
 	result.map_err(|e| format!("the transpiler threw: {e}"))?;
-	proto.ok_or_else(|| "the transpiler's code object was lost".to_string())
+	let edit = edit.ok_or("the transpiler's code object was lost")?;
+	let patched = edit.code.encode().map_err(|e| format!("its code is broken: {e}"))?;
+	bytecode::verify(&patched).map_err(|e| {
+		let line = e.instruction.map(|i| format!(" (`{}`)", disasm::instruction_text(&edit.code, i))).unwrap_or_default();
+		format!("the code it made is unsafe to run, so it was rejected: {e}{line}")
+	})?;
+	Ok((patched, edit.objects))
 }
 
 fn at<'a>(root: &'a FunctionProto, indices: &[usize]) -> &'a FunctionProto {

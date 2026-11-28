@@ -6,6 +6,9 @@
 //! - `listFunctions(script)`: every function in the script's code as
 //!   `{ path, name, line, params }`, without running it.
 //! - `printFunctions(script)`: the same, logged as an indented list.
+//! - `disassemble(script, functionPath)`: that function's code as text.
+//!
+//! And `ModernEngine.Op`: the opcodes by name (`ModernEngine.Op.Load`).
 
 use squirrel::bytecode::{self, Constant, FunctionEntry, FunctionPath, FunctionProto};
 use squirrel::{SQVM, SqArray, SqRef, SqStrongRef, SqTable};
@@ -16,10 +19,19 @@ use crate::html_log::{self, Class};
 use crate::source::{LoadedScript, ScriptSource};
 use crate::state::SharedState;
 
+/// The `ModernEngine.Op` table: each opcode's value by its name.
+pub(crate) fn op_table(vm: &SQVM) -> SqStrongRef {
+	let mut table = SqTable::new(vm);
+	for op in squirrel::bytecode::Op::ALL {
+		table.set(op.name(), *op as u8 as i64);
+	}
+	table.to_strong()
+}
+
 /// Build the `ModernEngine.Transpiler` table and the `_code` class.
 pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedState<S>) -> SqStrongRef {
-	let class = super::code_object::build_class(vm);
-	state.borrow_mut().transpilers.code_class = Some(class);
+	let classes = super::code_object::build_classes(vm);
+	state.borrow_mut().transpilers.classes = Some(classes);
 
 	let add = {
 		let state = state.clone();
@@ -43,8 +55,19 @@ pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedSt
 			Ok(())
 		})
 	};
+	let disassemble = {
+		let state = state.clone();
+		vm.make_closure(move |vm: &SQVM, script: &str, function: &str| -> Result<String, String> {
+			let norm = normalize_path(script);
+			let root = read_code(vm, &state, &norm)?;
+			let path = FunctionPath::parse(function).map_err(|e| e.to_string())?;
+			let code = squirrel::bytecode::Code::decode(path.resolve(&root).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+			Ok(super::code_object::disassemble(&code))
+		})
+	};
 	let mut table = SqTable::new(vm);
 	table.set("add", add);
+	table.set("disassemble", disassemble);
 	table.set("listFunctions", list);
 	table.set("printFunctions", print);
 	table.to_strong()

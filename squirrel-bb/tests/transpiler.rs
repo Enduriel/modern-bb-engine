@@ -185,3 +185,183 @@ fn the_code_object_is_spent_once_its_transpiler_returns() {
 	let err = engine.run_script("::kept.setLiteral(0, 1.0);", "late").expect_err("spent");
 	assert!(err.contains("already loaded"), "{err}");
 }
+
+const COMBAT: &str = r#"
+	::combat <- {
+		Log = [],
+		function getHitchance( _target ) { return 50; }
+		function onUse( _user, _targetTile ) {
+			local chance = this.getHitchance(_targetTile) * 0.25;
+			local bonus = 0.25;
+			return chance + bonus;
+		}
+		function count( _n ) {
+			local total = 0;
+			for (local i = 0; i < _n; i++) { total += i; }
+			return total;
+		}
+	};
+"#;
+
+fn combat() -> Engine<Scripts> {
+	let mut engine = Engine::new(Scripts(HashMap::from([("scripts/combat", COMBAT)])));
+	engine.vm_mut().set_print_handler(|_| {});
+	engine
+}
+
+fn run(engine: &Engine<Scripts>, mods: &str) {
+	engine.run_script(mods, "mods").expect("registers");
+	engine.include("scripts/combat").expect("loads");
+}
+
+#[test]
+fn a_matcher_changes_one_use_of_a_literal() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
+			_code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(0.5);
+		});
+	"#);
+	// 50 * 0.5 + 0.25: the bonus's 0.25 is the same literal, and stays.
+	assert_eq!(float(&engine, "::combat.onUse(null, null)"), 25.25);
+}
+
+/// A matcher stays on the instruction it found while `_code` inserts code before it,
+/// and its next find starts after that instruction still.
+#[test]
+fn a_matcher_follows_its_instruction_when_code_is_inserted_before_it() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 });
+			::before <- m.pos();
+			_code.insertBefore(0, [{ op = "LoadInt", a = "_targetTile", b = 7 }]);
+			::after <- m.pos();
+			m.setLiteral(0.5);
+			// The bonus's 0.25, not the first one again.
+			m.find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(1.0);
+		});
+	"#);
+	assert!(engine.modules().transpiler_errors().is_empty(), "{:#?}", engine.modules().transpiler_errors());
+	assert_eq!(float(&engine, "::after.tofloat()"), float(&engine, "::before.tofloat()") + 1.0);
+	assert_eq!(float(&engine, "::combat.onUse(null, null)"), 26.0, "50 * 0.5 + 1.0");
+}
+
+/// Once `_code` removes the instruction a matcher found, the matcher says so rather
+/// than change another one.
+#[test]
+fn a_matcher_whose_instruction_was_removed_throws() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 });
+			_code.remove(m.pos());
+			m.set({ op = "LoadInt", b = 1 });
+		});
+		::ModernEngine.Transpiler.add("n", "scripts/combat", "count", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Op.Return, { a = 1 });
+			_code.remove(m.pos());
+			m.get();
+		});
+	"#);
+	let errors = engine.modules().transpiler_errors();
+	assert_eq!(errors.len(), 2, "{errors:#?}");
+	for e in &errors {
+		assert!(e.contains("the instruction the matcher on") && e.contains("has been removed from the code"), "{e}");
+	}
+	assert_eq!(float(&engine, "::combat.onUse(null, null)"), 12.75, "left as it was");
+	assert_eq!(float(&engine, "::combat.count(4).tofloat()"), 6.0, "left as it was");
+}
+
+#[test]
+fn call_hook_calls_a_mods_function_with_locals_and_can_replace_a_value() {
+	let engine = combat();
+	run(&engine, r#"
+		::seen <- [];
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Op.Call, { callee = "getHitchance" });
+			m.insertBefore(_code.callHook(function( _self, _tile ) { ::seen.push(_tile); }, ["this", "_targetTile"]));
+			// Right after `chance` is worked out: chance = hook(chance), doubling it.
+			local mul = _code.find(::ModernEngine.Op.Mul);
+			_code.insertAfter(mul, _code.callHook(@(_c) _c * 2, ["chance"], "chance"));
+		});
+	"#);
+	assert!(engine.modules().transpiler_errors().is_empty(), "{:#?}", engine.modules().transpiler_errors());
+	assert_eq!(float(&engine, "::combat.onUse(null, \"tile\")"), 25.25, "(50 * 0.25) * 2 + 0.25");
+	assert_eq!(string(&engine, "::seen[0]"), "tile");
+	// A closure made from the function later (a hook framework's wrapper) runs it too.
+	engine.run_script("local old = ::combat.onUse; ::combat.onUse <- function( _u, _t ) { return old(_u, _t) + 1; };", "wrap").unwrap();
+	assert_eq!(float(&engine, "::combat.onUse(null, \"again\")"), 26.25);
+	assert_eq!(string(&engine, "::seen[1]"), "again");
+}
+
+#[test]
+fn code_the_verifier_rejects_is_reported_and_not_loaded() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("mod_bad", "scripts/combat", "onUse", function( _code ) {
+			_code.insertBefore(0, [{ op = ::ModernEngine.Op.Load, a = 2, b = 999 }]);
+		});
+		::ModernEngine.Transpiler.add("mod_jump", "scripts/combat", "count", function( _code ) {
+			// Inserted before the loop's exit, skipped by its jump: valid, unchanged result.
+			local ret = _code.find(::ModernEngine.Op.Return, { a = 1 });
+			_code.insertBefore(ret, [{ op = "LoadInt", a = "total", b = 100 }]);
+		});
+	"#);
+	assert_eq!(float(&engine, "::combat.onUse(null, null)"), 12.75, "left as it was");
+	assert_eq!(float(&engine, "::combat.count(4).tofloat()"), 6.0, "the loop's exit jumps past the new code");
+	let errors = engine.modules().transpiler_errors();
+	assert_eq!(errors.len(), 1, "{errors:#?}");
+	assert!(errors[0].contains("mod_bad") && errors[0].contains("unsafe to run") && errors[0].contains("a literal outside"), "{}", errors[0]);
+	assert!(errors[0].contains("(`Load"), "names the instruction: {}", errors[0]);
+}
+
+#[test]
+fn take_jumps_moves_the_jumps_onto_the_inserted_code() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "count", function( _code ) {
+			_code.matcher().find(::ModernEngine.Op.Return, { a = 1 }).insertBefore([{ op = "LoadInt", a = "total", b = 100 }], true);
+		});
+	"#);
+	assert_eq!(float(&engine, "::combat.count(4).tofloat()"), 100.0);
+}
+
+#[test]
+fn lookups_that_find_nothing_throw_naming_what_they_looked_for() {
+	let engine = combat();
+	run(&engine, r#"
+		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
+			_code.matcher().find(::ModernEngine.Op.Call, { callee = "getHitChance" });
+		});
+	"#);
+	let errors = engine.modules().transpiler_errors();
+	assert!(errors[0].contains("no Call with { callee = \"getHitChance\" } in \"onUse\" in \"scripts/combat\""), "{}", errors[0]);
+}
+
+#[test]
+fn disassembly_and_opcodes_for_mod_authors() {
+	let engine = combat();
+	engine
+		.run_script(
+			r#"
+			::text <- ::ModernEngine.Transpiler.disassemble("scripts/combat", "onUse");
+			::load <- ::ModernEngine.Op.Load;
+			::ModernEngine.Transpiler.add("m", "scripts/combat", "count", function( _code ) {
+				::fromCode <- _code.disassemble();
+				::first <- _code.get(0);
+				::params <- _code.getParams();
+			});
+			"#,
+			"mods",
+		)
+		.unwrap();
+	engine.include("scripts/combat").unwrap();
+	let text = string(&engine, "::text");
+	assert!(text.starts_with("function onUse(this, _user, _targetTile)"), "{text}");
+	assert!(text.contains("PrepCallK") && text.contains("(\"getHitchance\")"), "{text}");
+	assert_eq!(float(&engine, "::load.tofloat()"), 1.0);
+	assert!(string(&engine, "::fromCode").contains("Return"));
+	assert_eq!(string(&engine, "::params.reduce(@(a, b) a + \",\" + b)"), "this,_n");
+	assert_eq!(float(&engine, "::first.line.tofloat()"), 11.0);
+}

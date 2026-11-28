@@ -144,3 +144,13 @@ impl crate::function::SqArg for Constant {
 		<Constant as crate::types::SqValue>::read(vm, idx).ok_or_else(|| "expected null, an integer, a float, a bool or a string".to_string())
 	}
 }
+
+impl crate::SqStrongRef {
+	/// A constant as a held Squirrel value.
+	pub fn constant(vm: &crate::SQVM, value: Constant) -> Self {
+		crate::types::SqValue::push_value(value, vm);
+		let held = Self::from_stack(vm, -1);
+		unsafe { squirrel_sys::sq_pop(vm.as_ptr(), 1) };
+		held
+	}
+}
