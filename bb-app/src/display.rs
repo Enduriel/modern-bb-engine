@@ -5,6 +5,12 @@
 //! - A system without exclusive fullscreen (Wayland) gets borderless fullscreen, with
 //!   the game's screen kept at the mode's size and scaled to the monitor, its aspect
 //!   kept (as Proton shows the original there). So does a monitor without the size.
+//! - Fullscreen at the desktop's own size is borderless too: the monitor is already in
+//!   that mode, at the refresh rate the player's desktop runs at, so nothing is switched
+//!   (and nothing is left to switch back).
+//! - An exclusive mode's refresh rate is never below the desktop's while the monitor has
+//!   the size that fast ([`Placement::of`]): the original's window asks for a size and
+//!   colour depth only, and the system keeps its rate.
 //! - A borderless mode of the monitor's size is borderless fullscreen, which the
 //!   system then places over the whole monitor.
 //! - A window can be resized, and the game's screen follows it (the original's window
@@ -25,6 +31,15 @@ pub struct MonitorMode {
 	pub refresh_millihertz: u32,
 }
 
+/// The monitor as the desktop has it: its size, its refresh rate if the system says, and
+/// the modes it can be switched to.
+#[derive(Clone, Copy, Debug)]
+pub struct Desktop<'a> {
+	pub size: (u32, u32),
+	pub refresh_millihertz: Option<u32>,
+	pub modes: &'a [MonitorMode],
+}
+
 /// Where the game's screen goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Placement {
@@ -37,26 +52,48 @@ pub enum Placement {
 }
 
 impl Placement {
-	/// Where `mode` goes on a monitor of `monitor_size` with `modes`, given whether the
-	/// system has exclusive fullscreen.
-	pub fn of(mode: &squirrel_bb::VideoMode, monitor_size: (u32, u32), modes: &[MonitorMode], exclusive: bool) -> Placement {
+	/// Where `mode` goes on `desktop`, given whether the system has exclusive fullscreen.
+	///
+	/// Fullscreen in a size that isn't the desktop's takes the monitor's mode of that
+	/// size (and the mode's colour depth, if there is one) whose refresh rate is:
+	/// - the one the mode asks for, if it asks: `RefreshRate` set to anything but the 60
+	///   every mode starts with (the original's constructor's; nothing in the game's
+	///   scripts or its Options screen sets it, so 60 is nobody's choice). Then the
+	///   closest.
+	/// - otherwise the desktop's: the slowest that is no slower, else the fastest there
+	///   is. Without a rate reported for the desktop, the fastest.
+	/// The same at the desktop's size when the mode asks for a rate the desktop isn't at.
+	pub fn of(mode: &squirrel_bb::VideoMode, desktop: &Desktop, exclusive: bool) -> Placement {
 		let size = (mode.width.max(1) as u32, mode.height.max(1) as u32);
 		if mode.fullscreen {
-			let best = modes
+			let asked = (mode.refresh_rate != squirrel_bb::VideoMode::DEFAULT.refresh_rate && mode.refresh_rate > 0)
+				.then(|| u32::try_from(mode.refresh_rate.saturating_mul(1000)).unwrap_or(u32::MAX));
+			if !exclusive || (size == desktop.size && asked.is_none()) {
+				return Placement::Borderless;
+			}
+			let current = desktop.refresh_millihertz;
+			let best = desktop
+				.modes
 				.iter()
 				.enumerate()
 				.filter(|(_, m)| (m.width, m.height) == size)
 				.min_by_key(|(_, m)| {
 					let bits = i64::from(m.bits) != mode.color_bits;
-					let refresh = (i64::from(m.refresh_millihertz) - mode.refresh_rate * 1000).abs();
+					let refresh = match (asked, current) {
+						(Some(asked), _) => (false, m.refresh_millihertz.abs_diff(asked)),
+						(None, Some(current)) if m.refresh_millihertz >= current => (false, m.refresh_millihertz - current),
+						(None, _) => (true, u32::MAX - m.refresh_millihertz),
+					};
 					(bits, refresh)
 				});
 			return match best {
-				Some((i, _)) if exclusive => Placement::Exclusive(i),
-				_ => Placement::Borderless,
+				// The desktop's own mode: nothing to switch.
+				Some((_, m)) if size == desktop.size && Some(m.refresh_millihertz) == current => Placement::Borderless,
+				Some((i, _)) => Placement::Exclusive(i),
+				None => Placement::Borderless,
 			};
 		}
-		if mode.borderless && size == monitor_size {
+		if mode.borderless && size == desktop.size {
 			return Placement::Borderless;
 		}
 		Placement::Window {
@@ -112,31 +149,83 @@ mod tests {
 		}
 	}
 
+	fn desktop(size: (u32, u32), refresh: Option<u32>, modes: &[MonitorMode]) -> Desktop<'_> {
+		Desktop {
+			size,
+			refresh_millihertz: refresh.map(|hz| hz * 1000),
+			modes,
+		}
+	}
+
+	const MODES: [MonitorMode; 6] = [
+		MonitorMode { width: 2560, height: 1440, bits: 32, refresh_millihertz: 180_000 },
+		MonitorMode { width: 2560, height: 1440, bits: 32, refresh_millihertz: 144_000 },
+		MonitorMode { width: 2560, height: 1440, bits: 32, refresh_millihertz: 60_000 },
+		MonitorMode { width: 1920, height: 1080, bits: 32, refresh_millihertz: 144_000 },
+		MonitorMode { width: 1920, height: 1080, bits: 32, refresh_millihertz: 60_000 },
+		MonitorMode { width: 1280, height: 720, bits: 32, refresh_millihertz: 60_000 },
+	];
+
+	/// The first start (fullscreen at the desktop's size) switches nothing: a 180 Hz
+	/// desktop stays at 180 Hz, where the mode's 60 once took the monitor's 60 Hz mode.
 	#[test]
-	fn fullscreen_takes_the_closest_mode_or_stands_in() {
-		let modes = [mode(2560, 1440, 144), mode(1920, 1080, 144), mode(1920, 1080, 60), mode(1280, 720, 60)];
-		let full = VideoMode::first_start(1920, 1080, 32);
-		assert_eq!(Placement::of(&full, (2560, 1440), &modes, true), Placement::Exclusive(2), "60 Hz, as asked");
-		assert_eq!(Placement::of(&full, (2560, 1440), &modes, false), Placement::Borderless, "Wayland");
-		let odd = VideoMode::first_start(1700, 900, 32);
-		assert_eq!(Placement::of(&odd, (2560, 1440), &modes, true), Placement::Borderless, "no such mode");
+	fn fullscreen_at_the_desktops_size_leaves_the_monitor_as_it_is() {
+		let first = VideoMode::first_start(2560, 1440, 32);
+		for refresh in [Some(180), Some(144), Some(60), None] {
+			let desk = desktop((2560, 1440), refresh, &MODES);
+			assert_eq!(Placement::of(&first, &desk, true), Placement::Borderless, "{refresh:?}");
+			assert_eq!(Placement::of(&first, &desk, false), Placement::Borderless, "Wayland, {refresh:?}");
+		}
 		assert!(!Placement::Borderless.follows_window());
+	}
+
+	/// Another size takes the monitor's mode of that size, no slower than the desktop
+	/// while the monitor has one.
+	#[test]
+	fn fullscreen_in_another_size_is_no_slower_than_the_desktop() {
+		let smaller = VideoMode::first_start(1920, 1080, 32);
+		let at = |refresh| Placement::of(&smaller, &desktop((2560, 1440), refresh, &MODES), true);
+		assert_eq!(at(Some(144)), Placement::Exclusive(3), "144 Hz, as the desktop");
+		assert_eq!(at(Some(120)), Placement::Exclusive(3), "the slowest that is no slower");
+		assert_eq!(at(Some(60)), Placement::Exclusive(4), "60 Hz, as the desktop");
+		assert_eq!(at(Some(180)), Placement::Exclusive(3), "none as fast: the fastest");
+		assert_eq!(at(None), Placement::Exclusive(3), "no rate reported: the fastest");
+		assert_eq!(Placement::of(&smaller, &desktop((2560, 1440), Some(144), &MODES), false), Placement::Borderless, "Wayland");
+		let odd = VideoMode::first_start(1700, 900, 32);
+		assert_eq!(Placement::of(&odd, &desktop((2560, 1440), Some(144), &MODES), true), Placement::Borderless, "no such mode");
+		let deep = [mode(1920, 1080, 144), MonitorMode { bits: 24, ..mode(1920, 1080, 144) }, MonitorMode { bits: 24, ..mode(1920, 1080, 60) }];
+		let shallow = VideoMode { color_bits: 24, ..smaller };
+		assert_eq!(Placement::of(&shallow, &desktop((2560, 1440), Some(144), &deep), true), Placement::Exclusive(1), "the mode's depth first");
+	}
+
+	/// A refresh rate the mode asks for (anything but the 60 every mode starts with) is
+	/// taken, slower than the desktop or not.
+	#[test]
+	fn a_refresh_rate_asked_for_is_taken() {
+		let desk = desktop((2560, 1440), Some(180), &MODES);
+		let asked = |width, height, refresh_rate| VideoMode { refresh_rate, ..VideoMode::first_start(width, height, 32) };
+		assert_eq!(Placement::of(&asked(2560, 1440, 144), &desk, true), Placement::Exclusive(1));
+		assert_eq!(Placement::of(&asked(2560, 1440, 180), &desk, true), Placement::Borderless, "the desktop's own mode");
+		assert_eq!(Placement::of(&asked(2560, 1440, 170), &desk, true), Placement::Borderless, "the closest is the desktop's");
+		assert_eq!(Placement::of(&asked(1920, 1080, 75), &desk, true), Placement::Exclusive(4), "the closest");
+		assert_eq!(Placement::of(&asked(1920, 1080, 144), &desk, false), Placement::Borderless, "Wayland");
 	}
 
 	#[test]
 	fn borderless_and_windows() {
+		let none = desktop((2560, 1440), None, &[]);
 		let base = VideoMode {
 			fullscreen: false,
 			..VideoMode::first_start(2560, 1440, 32)
 		};
 		let borderless = VideoMode { borderless: true, ..base };
-		assert_eq!(Placement::of(&borderless, (2560, 1440), &[], true), Placement::Borderless);
+		assert_eq!(Placement::of(&borderless, &none, true), Placement::Borderless);
 		let small = VideoMode {
 			width: 1280,
 			height: 800,
 			..borderless
 		};
-		let window = Placement::of(&small, (2560, 1440), &[], true);
+		let window = Placement::of(&small, &none, true);
 		assert_eq!(
 			window,
 			Placement::Window {
@@ -146,7 +235,7 @@ mod tests {
 			}
 		);
 		assert!(window.follows_window());
-		let decorated = Placement::of(&VideoMode { borderless: false, ..small }, (2560, 1440), &[], true);
+		let decorated = Placement::of(&VideoMode { borderless: false, ..small }, &none, true);
 		assert!(matches!(decorated, Placement::Window { decorated: true, .. }));
 		let tiny = VideoMode {
 			width: 800,
@@ -154,7 +243,7 @@ mod tests {
 			..small
 		};
 		assert_eq!(
-			Placement::of(&tiny, (2560, 1440), &[], true),
+			Placement::of(&tiny, &none, true),
 			Placement::Window {
 				decorated: false,
 				width: 1024,

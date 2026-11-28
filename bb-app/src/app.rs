@@ -15,7 +15,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use bb_app::display::{self, Placement};
+use bb_app::display::{self, Desktop, Placement};
 use bb_app::display_clock::DisplayClock;
 use bb_app::front::Key;
 use bb_app::game::{Boot, Game, Start, Store};
@@ -129,6 +129,9 @@ struct Running {
 	/// exclusive fullscreen.
 	placement: Placement,
 	exclusive: bool,
+	/// The monitor's size and refresh rate as the desktop has them: as last seen while
+	/// the game didn't have the monitor in a mode of its own (exclusive fullscreen).
+	desktop: ((u32, u32), Option<u32>),
 	/// The scripts' video mode changes (`setVideoMode`) put on the window so far.
 	applied: u64,
 	game: Game,
@@ -372,7 +375,7 @@ impl App {
 			.settings
 			.video_mode(VideoMode::first_start(i64::from(width), i64::from(height), 32));
 		let exclusive = platform::exclusive_fullscreen(event_loop);
-		let placement = Placement::of(&mode, monitor.size, &monitor.modes, exclusive);
+		let placement = Placement::of(&mode, &monitor.desktop(), exclusive);
 		let screen = (mode.width.max(1) as u32, mode.height.max(1) as u32);
 		let attributes = window_mode::attributes(placement, &monitor, screen);
 		squirrel_bb::startup::mark("monitor, settings");
@@ -488,6 +491,7 @@ impl App {
 			frame_rect,
 			placement,
 			exclusive,
+			desktop: (monitor.size, monitor.refresh_millihertz),
 			applied: 0,
 			game,
 			last_frame: Instant::now(),
@@ -662,7 +666,15 @@ impl Running {
 		self.applied = changes;
 		let mode = video.mode();
 		let monitor = Monitor::of_window(&self.window);
-		let placement = Placement::of(&mode, monitor.size, &monitor.modes, self.exclusive);
+		if !matches!(self.placement, Placement::Exclusive(_)) {
+			self.desktop = (monitor.size, monitor.refresh_millihertz);
+		}
+		let desktop = Desktop {
+			size: self.desktop.0,
+			refresh_millihertz: self.desktop.1,
+			modes: &monitor.modes,
+		};
+		let placement = Placement::of(&mode, &desktop, self.exclusive);
 		if placement != self.placement {
 			eprintln!("video: {}x{} {placement:?}", mode.width, mode.height);
 			self.placement = placement;

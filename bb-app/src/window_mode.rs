@@ -2,7 +2,7 @@
 //! a [`Placement`] (see `bb_app::display`). Sizes here are the game's screen's, in the
 //! system's units (`bb_app::screen_scale`: points on macOS, pixels elsewhere).
 
-use bb_app::display::{MIN_WINDOW, MonitorMode, Placement};
+use bb_app::display::{Desktop, MIN_WINDOW, MonitorMode, Placement};
 #[cfg(target_os = "macos")]
 use bb_app::point_modes;
 use bb_app::screen_scale;
@@ -27,6 +27,8 @@ fn window_size(width: u32, height: u32) -> Size {
 pub struct Monitor {
 	handle: Option<MonitorHandle>,
 	pub size: (u32, u32),
+	/// Its refresh rate now, if the system says.
+	pub refresh_millihertz: Option<u32>,
 	pub modes: Vec<MonitorMode>,
 	handles: Vec<VideoModeHandle>,
 }
@@ -88,9 +90,20 @@ impl Monitor {
 		};
 		Monitor {
 			size,
+			refresh_millihertz: handle.as_ref().and_then(|m| m.refresh_rate_millihertz()).filter(|&mhz| mhz > 0),
 			handle,
 			modes,
 			handles,
+		}
+	}
+
+	/// The monitor as it is now, for [`Placement::of`]: the desktop's, unless the game
+	/// has it in a mode of its own (exclusive fullscreen).
+	pub fn desktop(&self) -> Desktop<'_> {
+		Desktop {
+			size: self.size,
+			refresh_millihertz: self.refresh_millihertz,
+			modes: &self.modes,
 		}
 	}
 

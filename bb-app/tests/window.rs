@@ -593,6 +593,26 @@ mod surface_race {
 	}
 }
 
+/// For `bb` on gamescope's X server (its Xwayland) rather than its Wayland display:
+/// winit takes X11 when no Wayland display is named.
+#[cfg(target_os = "linux")]
+const ON_X11: (&str, &str) = ("WAYLAND_DISPLAY", "");
+
+/// On X11 the first start (fullscreen at the desktop's size) leaves the monitor in the
+/// desktop's mode: nothing is switched, where the monitor's 60 Hz mode once was (on a
+/// faster monitor, for the game and after it).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_start_on_x11_switches_no_mode() {
+	let dir = run_dir("x11_first_start");
+	let (settings, shot) = (dir.join("settings.cfg"), dir.join("shot.png"));
+	let args = ["--new-campaign", "--settings", settings.to_str().unwrap(), "--shot", "20", shot.to_str().unwrap()];
+	let Some(run) = run_bb_with(&dir, (1920, 1080), &args, &[ON_X11]) else { return };
+	assert_eq!(run.status, "0", "{}", run.stderr);
+	assert!(run.stderr.contains("video: 1920x1080 Borderless on a 1920x1080 monitor"), "{}", run.stderr);
+	assert_eq!(png_size(&shot), (1920, 1080));
+}
+
 /// A game that starts borderless over the monitor, with VSync off (a settings file
 /// asking for both; the first run after a restart once hung there, after the swapchain
 /// was made again for the borderless window), draws its frames and ends.

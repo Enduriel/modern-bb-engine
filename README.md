@@ -163,7 +163,8 @@ differences are deliberate:
 - **Runs on Windows, Linux and macOS,** without Steam if need be (achievements work on a
   Steam install).
 - **Video settings apply at once,** and the window can be resized. Fullscreen is a
-  borderless window (exclusive only on Linux under X11).
+  borderless window at the desktop's refresh rate (exclusive only on Linux under X11,
+  in a resolution that isn't the desktop's).
 - **Text on the map in any language,** where the original shows only Western European
   characters.
 - **Stricter with scripts' arguments:** a mod that passes one of the engine's functions
