@@ -74,6 +74,26 @@ impl SqStrongRef {
 	}
 }
 
+impl SqStrongRef {
+	/// Set literal `literal` of a function inside this script closure to `value`: the
+	/// closure's own function, or the nested one `path` names (indices into each level's
+	/// nested functions). For literals a closure stream can't hold (a closure, a table),
+	/// set after the stream loads and before the closure runs. Every closure made from
+	/// that function sees the new literal.
+	pub fn set_function_literal(&self, vm: &SQVM, path: &[usize], literal: usize, value: &SqStrongRef) -> Result<(), String> {
+		let ptr = vm.as_ptr();
+		let path: Vec<squirrel_sys::SQInteger> = path.iter().map(|&i| i as squirrel_sys::SQInteger).collect();
+		self.push(vm); // [closure]
+		value.push(vm); // [closure, value]
+		unsafe {
+			let ok = squirrel_sys::sq_setfunctionliteral(ptr, -2, path.as_ptr(), path.len() as _, literal as _) == SQ_OK; // [closure]
+			let result = if ok { Ok(()) } else { Err(crate::function::read_last_error(vm)) };
+			squirrel_sys::sq_pop(ptr, 1);
+			result
+		}
+	}
+}
+
 impl SQVM {
 	/// Whether the compiler emits debug info (`sq_enabledebuginfo`, or `enabledebuginfo()`
 	/// from a script). It changes the bytecode a compile produces.

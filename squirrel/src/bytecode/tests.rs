@@ -411,3 +411,28 @@ fn the_verifier_never_panics_on_mutants() {
 		let _ = verify(&f);
 	}
 }
+
+#[test]
+fn a_function_literal_can_be_a_closure_set_after_loading() {
+	// What a transpiler's call into a mod's function compiles to: the function as a literal.
+	let vm = SQVM::new(1024);
+	let mut main = decode(&compiled(&vm, "function f() { return 1; } return f();")).unwrap();
+	let mut code = Code::decode(&main.functions[0]).unwrap();
+	let slot = code.literals.len();
+	code.literals.push(Constant::Null);
+	let ret = first(&code, Op::Return);
+	let (tmp, this, out) = (code.alloc_temp().unwrap(), code.alloc_temp().unwrap(), code.get(ret).unwrap().arg1 as u8);
+	code.insert_before(ret, vec![
+		Instr::new(Op::Load, tmp, slot as i32, 0, 0),
+		Instr::new(Op::LoadRoot, this, 0, 0, 0),
+		Instr::new(Op::Call, out, i32::from(tmp), this, 1),
+	]).unwrap();
+	main.functions[0] = code.encode().unwrap();
+	verify(&main.functions[0]).unwrap();
+	let closure = vm.load_closure(&encode(&main)).unwrap();
+	let hook = vm.compile("return 41 + 1;", "hook").unwrap();
+	closure.set_function_literal(&vm, &[0], slot, &hook).unwrap();
+	assert_eq!(closure.call_ret::<i64, _>(&vm, ()).unwrap(), Some(42));
+	assert!(closure.set_function_literal(&vm, &[5], 0, &hook).unwrap_err().contains("no such nested function"));
+	assert!(closure.set_function_literal(&vm, &[0], 99, &hook).unwrap_err().contains("no such literal"));
+}

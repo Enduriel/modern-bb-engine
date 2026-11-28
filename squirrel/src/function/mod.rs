@@ -36,6 +36,7 @@ pub use variadic::Variadic;
 pub(crate) use arg::SqArg;
 pub(crate) use into_fn::IntoSqFunction;
 pub(crate) use ret::IntoSqReturn;
+pub(crate) use strong_ref::read_last_error;
 pub(crate) use strong_ref::CallArgs;
 
 use std::ffi::CString;
