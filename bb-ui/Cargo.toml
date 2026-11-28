@@ -78,3 +78,8 @@ required-features = ["cef"]
 name = "update_fetch_ui"
 harness = false
 required-features = ["cef"]
+
+[[test]]
+name = "page_requests_ui"
+harness = false
+required-features = ["cef"]

@@ -434,6 +434,7 @@ wrap_client! {
 		requests: RequestHandler,
 		menu: ContextMenuHandler,
 		keys: Option<KeyboardHandler>,
+		permissions: PermissionHandler,
 	}
 
 	impl Client {
@@ -463,6 +464,10 @@ wrap_client! {
 
 		fn keyboard_handler(&self) -> Option<KeyboardHandler> {
 			self.keys.clone()
+		}
+
+		fn permission_handler(&self) -> Option<PermissionHandler> {
+			Some(self.permissions.clone())
 		}
 
 		fn on_process_message_received(
@@ -498,5 +503,6 @@ pub(super) fn page_client(shared: Arc<Shared>) -> Client {
 		CrashRelay::new(shared),
 		NoContextMenu::new(),
 		super::edit_keys::keyboard_handler(),
+		super::local_network::permission_handler(),
 	)
 }

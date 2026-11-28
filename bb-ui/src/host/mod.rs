@@ -53,6 +53,7 @@ pub mod goldens;
 mod input;
 mod ipc;
 mod live_input;
+mod local_network;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
