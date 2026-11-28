@@ -28,9 +28,10 @@ use squirrel::{SQVM, SqArray, SqRef, SqStrongRef, SqTable};
 
 use crate::json::Json;
 
-/// How deep a value is followed before it's cut off as `null` (UI data is a few levels
-/// deep).
-const MAX_DEPTH: usize = 64;
+/// How deep a value is followed before it's cut off as `null`: as deep as the page's
+/// values may go the other way. UI data is a few levels deep; the original sends a
+/// value 1000 deep whole, and ends at one 10000 deep.
+const MAX_DEPTH: usize = crate::json::MAX_DEPTH;
 
 /// The JSON form of a retained Squirrel value; `None` for one JS can't hold (which
 /// reaches JS as `undefined`).
@@ -52,16 +53,13 @@ pub fn to_json(value: &SqRef) -> Json {
 /// without holding itself, crosses each time, as `JSON.stringify` writes it: a value
 /// whose every level holds the next one twice is still two to the depth's power of them.
 fn convert(value: &SqRef, inside: &mut Vec<usize>) -> Option<Json> {
-	if inside.len() > MAX_DEPTH {
-		return Some(Json::Null);
-	}
 	let identity = match value {
 		SqRef::Array(array) => Some(array.identity()),
 		SqRef::Table(table) => Some(table.identity()),
 		_ => None,
 	};
 	if let Some(identity) = identity {
-		if inside.contains(&identity) {
+		if inside.len() >= MAX_DEPTH || inside.contains(&identity) {
 			return Some(Json::Null);
 		}
 		inside.push(identity);
@@ -239,6 +237,29 @@ mod tests {
 		assert_eq!(field("inner"), r#"{"up":null}"#);
 		assert_eq!((field("one"), field("two")), (r#"{"s":2}"#.to_string(), r#"{"s":2}"#.to_string()));
 		assert_eq!(strong_to_json(&vm, &global(&vm, "v")), Some(json));
+	}
+
+	/// A value as deep as either way allows goes round, page to script and back, in an
+	/// eighth of the game thread's stack (8 MiB on every system; unoptimised code takes
+	/// half); a script's value one level deeper is cut there.
+	#[test]
+	fn the_deepest_values_cross_on_a_small_stack() {
+		let round_trip = || {
+			let depth = crate::json::MAX_DEPTH;
+			let vm = SQVM::new(1024);
+			for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+				let text = format!("{}1{}", open.repeat(depth), close.repeat(depth));
+				let json = Json::parse(&text).expect("as deep as the page may send");
+				let value = from_json(&vm, &json);
+				assert_eq!(to_json(&value).to_text(), text);
+			}
+			vm.run_script(&format!("local v = 1; for (local i = 0; i <= {depth}; i++) v = [v]; ::deep <- v;"), "t")
+				.unwrap();
+			let cut = strong_to_json(&vm, &global(&vm, "deep")).unwrap().to_text();
+			assert_eq!(cut, format!("{}null{}", "[".repeat(depth), "]".repeat(depth)));
+		};
+		let stack = if cfg!(debug_assertions) { 4 } else { 1 } << 20;
+		std::thread::Builder::new().stack_size(stack).spawn(round_trip).unwrap().join().unwrap();
 	}
 
 	#[test]
