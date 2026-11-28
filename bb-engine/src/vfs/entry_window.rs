@@ -16,6 +16,8 @@ pub struct EntryWindow {
 }
 
 impl EntryWindow {
+	/// `len` bytes from `start`, all inside `file` (so no position in the window is past
+	/// what a `u64` holds).
 	pub(crate) fn new(file: SharedFile, start: u64, len: u64) -> EntryWindow {
 		EntryWindow { file, start, len, pos: 0 }
 	}

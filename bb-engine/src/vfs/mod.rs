@@ -168,12 +168,19 @@ impl DatArchive {
 		Some(entry.header + LOCAL_SIZE + name + extra)
 	}
 
+	/// Whether `size` bytes from `start` are all inside the file.
+	fn holds(&self, start: u64, size: u64) -> bool {
+		start.checked_add(size).is_some_and(|end| end <= self.file.len())
+	}
+
 	/// The entry at `name` to read in place, if the archive stores it uncompressed (all of
 	/// vanilla's entries; a mod's zip may compress its files). `None` if there's no such
-	/// entry or it's compressed.
+	/// entry, it's compressed, or the file ends before the size its directory declares
+	/// (the window's length is that size: what a decoder takes the file's to be).
 	pub fn stream(&mut self, name: &str) -> Option<EntryWindow> {
 		let entry = self.entry(name).filter(|e| e.method == 0)?;
-		Some(EntryWindow::new(self.file.clone(), self.data_start(&entry)?, entry.size))
+		let start = self.data_start(&entry)?;
+		self.holds(start, entry.size).then(|| EntryWindow::new(self.file.clone(), start, entry.size))
 	}
 
 	/// Whether the archive has an entry at `name`.

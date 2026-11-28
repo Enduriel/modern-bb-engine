@@ -1,5 +1,7 @@
 //! Archives no zip tool writes: what a damaged or hostile one may hold.
 
+use std::io::{Read, Seek, SeekFrom};
+
 use super::DatArchive;
 use super::index::Entry;
 use super::raw_zip::{self, RawEntry};
@@ -80,5 +82,40 @@ fn a_stream_written_entry_named_with_backslashes_reads() {
 	// The directory's later entry of a name is the one listed (its CRC, its size): the one read.
 	assert_eq!(archive.read("a/b.txt").as_deref(), Some(&b"second"[..]));
 	assert_eq!(archive.read("c/d.txt").as_deref(), Some(&b"third"[..]));
+	raw_zip::remove(&path);
+}
+
+#[test]
+fn an_offset_past_any_file_is_an_unreadable_entry() {
+	let path = raw_zip::write("offset", b"data before the archive", &[
+		RawEntry::stored("good.txt", b"good"),
+		RawEntry::stored("bad.txt", b"bad").header_at(u64::MAX),
+	]);
+	let mut archive = DatArchive::open(&path).unwrap();
+	assert_eq!(archive.read("good.txt").as_deref(), Some(&b"good"[..]));
+	assert_eq!(archive.read("bad.txt"), None);
+	assert!(archive.stream("bad.txt").is_none());
+	raw_zip::remove(&path);
+}
+
+#[test]
+fn a_stored_entry_declared_longer_than_the_file_doesnt_stream() {
+	let path = raw_zip::write("window", b"", &[
+		RawEntry::stored("music/honest.ogg", b"honest"),
+		RawEntry::stored("music/long.ogg", b"short").declaring(u64::MAX - 8),
+	]);
+	let mut archive = DatArchive::open(&path).unwrap();
+	let mut honest = archive.stream("music/honest.ogg").expect("inside the file");
+	let mut all = Vec::new();
+	honest.read_to_end(&mut all).unwrap();
+	assert_eq!(all, b"honest");
+	// A position past the entry reads nothing, however far.
+	honest.seek(SeekFrom::Start(u64::MAX)).unwrap();
+	assert_eq!(honest.read(&mut [0; 8]).unwrap(), 0);
+	if let Some(mut long) = archive.stream("music/long.ogg") {
+		long.seek(SeekFrom::Start(u64::MAX - 16)).unwrap();
+		let _ = long.read(&mut [0; 8]);
+		panic!("a window of {} bytes on a file of a few hundred", bb_assets::FileStream::len(&long));
+	}
 	raw_zip::remove(&path);
 }

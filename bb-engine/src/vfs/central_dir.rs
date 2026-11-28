@@ -147,7 +147,9 @@ pub(super) fn read(file: &mut (impl Read + Seek)) -> io::Result<Index> {
 				crc32,
 				compressed,
 				size,
-				header: dir.base + header,
+				// A zip64 offset can be anything: one past any file names no header, and
+				// reads as an entry that isn't there to read (wrapped, it could name one).
+				header: dir.base.saturating_add(header),
 				modified,
 			},
 		);
