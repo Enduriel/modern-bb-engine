@@ -18,6 +18,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::requirements;
@@ -75,8 +76,43 @@ pub fn show_panics(logs: Option<std::path::PathBuf>) {
 			return;
 		}
 		default(info);
+		// Taken, not borrowed: it runs once, for the first panic that gets this far, and
+		// nothing is locked while it runs.
+		let before = BEFORE_CRASH_BOX.lock().unwrap_or_else(|e| e.into_inner()).take();
+		if let Some(before) = before {
+			before(info);
+		}
 		show_crash(&info.to_string(), logs.as_deref());
 	}));
+}
+
+/// What runs before a panic's message box, on the panicking thread.
+static BEFORE_CRASH_BOX: Mutex<Option<Box<dyn FnOnce(&std::panic::PanicHookInfo<'_>) + Send>>> = Mutex::new(None);
+
+/// Run `before` ahead of a panic's message box, on the thread that panicked, with the
+/// panic (the last one set; once, for the first panic that shows a box): the game's
+/// window gets out of the box's way with it.
+///
+/// It runs inside the panic hook, where a panic can't be caught: one in `before` ends
+/// the process at once, with no box. So `before` does only what can't panic where it is
+/// called, and leaves alone what the panic may have left half done (see
+/// [`panicked_in`]).
+pub fn before_crash_box(before: impl FnOnce(&std::panic::PanicHookInfo<'_>) + Send + 'static) {
+	*BEFORE_CRASH_BOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(before));
+}
+
+/// Whether the panic `info` came from the source of the crate `name` (a dependency's,
+/// as cargo unpacks it: `<name>-<version>` in its registry, or a checkout named `name`).
+/// A library that panicked may hold its own locks where it did, and calling it again
+/// on that thread would wait on them for ever.
+pub fn panicked_in(info: &std::panic::PanicHookInfo<'_>, name: &str) -> bool {
+	info.location().is_some_and(|at| in_crate(at.file(), name))
+}
+
+fn in_crate(file: &str, name: &str) -> bool {
+	file.split(['/', '\\']).any(|part| {
+		part == name || part.strip_prefix(name).and_then(|rest| rest.strip_prefix('-')).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+	})
 }
 
 thread_local! {
@@ -118,6 +154,17 @@ pub fn show_crash(what: &str, logs: Option<&Path>) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_panic_is_placed_in_the_crate_whose_source_it_came_from() {
+		let registry = "/home/p/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+		assert!(in_crate(&format!("{registry}/winit-0.30.13/src/platform_impl/linux/x11/window.rs"), "winit"));
+		assert!(in_crate(r"C:\Users\p\.cargo\registry\src\index\winit-0.30.13\src\window.rs", "winit"));
+		assert!(in_crate("/home/p/.cargo/git/checkouts/winit/abc123/src/window.rs", "winit"));
+		assert!(!in_crate(&format!("{registry}/winit-x11-helper-0.1.0/src/lib.rs"), "winit"));
+		assert!(!in_crate("bb-app/src/app.rs", "winit"));
+		assert!(!in_crate("/rustc/abc/library/core/src/option.rs", "winit"));
+	}
 
 	#[test]
 	fn a_caught_panic_is_an_error() {

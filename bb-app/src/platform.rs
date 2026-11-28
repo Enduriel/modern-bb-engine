@@ -39,6 +39,43 @@ pub fn exclusive_fullscreen(_event_loop: &ActiveEventLoop) -> bool {
 	true
 }
 
+/// What becomes of the game's window as the game ends, so that a message box shown
+/// after it (a start that failed, an error that stopped the game) isn't under a dead
+/// window that nothing draws or answers for any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEnd {
+	/// Left as it is to the process's end: under gamescope's Vulkan layer, which destroys
+	/// the window's own `wl_surface` with the surface drawn to it, so the window's
+	/// teardown crashes (see `Running::close` in the app). gamescope shows one program's
+	/// windows, and the newest over the others.
+	Left,
+	/// Hidden, then left to the process's end (X11, Windows, macOS).
+	Hidden,
+	/// Destroyed, the surface drawn to it first: Wayland, where a window can't be hidden
+	/// and one that stops answering is soon offered to the player to be killed, the
+	/// message box's process with it.
+	Destroyed,
+}
+
+/// What becomes of `window` as the game ends.
+pub fn window_end(window: &winit::window::Window) -> WindowEnd {
+	use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+	if gamescope_layer(std::env::var_os("ENABLE_GAMESCOPE_WSI").as_deref()) {
+		return WindowEnd::Left;
+	}
+	match window.window_handle().map(|handle| handle.as_raw()) {
+		Ok(RawWindowHandle::Wayland(_)) => WindowEnd::Destroyed,
+		_ => WindowEnd::Hidden,
+	}
+}
+
+/// Whether gamescope's Vulkan layer is on for the game, from `ENABLE_GAMESCOPE_WSI` as
+/// gamescope sets it for what it runs (`1`; the Vulkan loader takes the layer in on just
+/// that value, but any other than none or `0` counts here, on the safe side).
+fn gamescope_layer(enabled: Option<&std::ffi::OsStr>) -> bool {
+	enabled.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Whether the monitor's refresh as the system reports it is the pace the window's
 /// redraws keep (see `pacing`): macOS reports it from the display's mode and delivers
 /// redraws on the window's display cycle. Elsewhere it's measured (gamescope's Wayland
@@ -211,6 +248,17 @@ fn url_launcher(_url: &str) -> Option<std::process::Command> {
 
 #[cfg(test)]
 mod tests {
+	/// The window is left alone wherever gamescope's layer may be on.
+	#[test]
+	fn gamescopes_layer_is_on_as_gamescope_sets_it() {
+		use std::ffi::OsStr;
+		assert!(super::gamescope_layer(Some(OsStr::new("1"))));
+		assert!(super::gamescope_layer(Some(OsStr::new("true"))), "on the safe side");
+		assert!(!super::gamescope_layer(Some(OsStr::new("0"))));
+		assert!(!super::gamescope_layer(Some(OsStr::new(""))));
+		assert!(!super::gamescope_layer(None));
+	}
+
 	/// The launcher gets the URL as its one argument, as it is (never through a shell).
 	#[test]
 	fn the_launcher_gets_the_url_alone() {

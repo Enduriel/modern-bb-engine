@@ -648,6 +648,55 @@ fn broken_mods(dir: &Path) -> PathBuf {
 	mods
 }
 
+/// A start that fails once the window is up takes the window off the screen before its
+/// message box shows, so the box isn't under a dead window: hidden on X11 (the
+/// stand-in `zenity` asks the X server), destroyed on Wayland. Under gamescope's Vulkan
+/// layer the window is left alone (its teardown crashed there), so the first two runs
+/// turn the layer off for `bb`; the third keeps it. None crashes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_start_takes_its_window_down_before_the_message_box() {
+	let dir = run_dir("failed_start_window");
+	let (bin, state, settings) = (dir.join("bin"), dir.join("window_state.txt"), dir.join("settings.cfg"));
+	std::fs::create_dir_all(&bin).unwrap();
+	let zenity = bin.join("zenity");
+	std::fs::write(&zenity, format!("#!/bin/sh\nxwininfo -name 'Battle Brothers' > '{}' 2>&1\n", state.display())).unwrap();
+	std::fs::set_permissions(&zenity, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+	let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+	let mods = broken_mods(&dir);
+	let args = ["--settings", settings.to_str().unwrap(), "--mods-dir", mods.to_str().unwrap()];
+	let dialog = [("PATH", path.as_str()), ("BB_ERROR_DIALOG", "1")];
+	let no_layer = ("ENABLE_GAMESCOPE_WSI", "0");
+	let failed = |run: &Run| {
+		assert_eq!(run.status, "1", "bb's exit status (139: a crash)\n{}", run.stderr);
+		assert!(run.stderr.contains("Battle Brothers couldn't start"), "{}", run.stderr);
+	};
+	let Some(run) = run_bb_with(&dir, (1280, 720), &args, &[dialog[0], dialog[1], ON_X11, no_layer]) else { return };
+	failed(&run);
+	let shown = std::fs::read_to_string(&state).expect("the message box was shown");
+	assert!(shown.contains("Map State: IsUnMapped"), "the window as the message box showed:\n{shown}\n{}", run.stderr);
+	let Some(run) = run_bb_with(&dir, (1280, 720), &args, &[no_layer]) else { return };
+	failed(&run);
+	let Some(run) = run_bb_with(&dir, (1280, 720), &args, &[]) else { return };
+	failed(&run);
+}
+
+/// Without gamescope's Vulkan layer the window isn't left to the process's end as it
+/// quits (see `bb_exits_cleanly`): destroyed on Wayland, hidden on X11. Neither crashes.
+#[cfg(target_os = "linux")]
+#[test]
+fn bb_exits_cleanly_without_gamescopes_layer() {
+	let dir = run_dir("exit_no_layer");
+	let (settings, shot) = (dir.join("settings.cfg"), dir.join("shot.png"));
+	let args = ["--new-campaign", "--settings", settings.to_str().unwrap(), "--shot", "3", shot.to_str().unwrap()];
+	for env in [&[("ENABLE_GAMESCOPE_WSI", "0")][..], &[("ENABLE_GAMESCOPE_WSI", "0"), ON_X11]] {
+		let _ = std::fs::remove_file(&shot);
+		let Some(run) = run_bb_with(&dir, (1280, 720), &args, env) else { return };
+		assert_eq!(run.status, "0", "bb's exit status with {env:?} (139: a crash at exit)\n{}", run.stderr);
+		assert!(shot.exists(), "the shot taken before the exit");
+	}
+}
+
 /// A game that starts borderless over the monitor, with VSync off (a settings file
 /// asking for both; the first run after a restart once hung there, after the swapchain
 /// was made again for the borderless window), draws its frames and ends.

@@ -29,6 +29,7 @@ use bb_app::surface_trouble::{Outcome, SurfaceTrouble};
 use bb_app::settings::Settings;
 use bb_app::wheel::{self, Notches};
 use bb_app::pacing::Pacer;
+use bb_app::platform::WindowEnd;
 use bb_app::{keys, platform, screen_scale};
 use squirrel_bb::VideoMode;
 use squirrel_bb::enums::{KeyModifier, Mouse};
@@ -80,10 +81,62 @@ pub struct Options {
 	pub memory_snapshot_v8: bool,
 }
 
-/// The window and its surface while the game starts on them. A start that fails leaves
-/// both to the process's end, as [`Running::close`] does and for the same reason: under
-/// gamescope's Vulkan layer, dropping them crashed in libwayland (seen when a machine's GPU
-/// couldn't paint the UI page). The monitor goes back to the desktop's mode first.
+/// Take the game's window off the screen as the game ends, with the surface drawn to it:
+/// the monitor back in the desktop's mode, and the window hidden, destroyed or left as
+/// the system needs (`platform::WindowEnd`). Whatever is shown after it (the message box
+/// of a start that failed) is then what the player sees.
+///
+/// Under gamescope's Vulkan layer (`ENABLE_GAMESCOPE_WSI`, on in every game gamescope
+/// runs) both are left to the process's end: destroying the surface there also destroys
+/// the window's own `wl_surface`, before its role (traced: `wl_surface.destroy` among the
+/// swapchain's teardown, then winit's `xdg_toplevel.destroy`), and the window's teardown
+/// then crashes on the freed object in libwayland. The window can't go first: the
+/// surface must not outlive it.
+fn take_down(window: Arc<Window>, surface: wgpu::Surface<'static>) {
+	leave_screen(&window);
+	if platform::window_end(&window) == WindowEnd::Destroyed {
+		drop(surface);
+		drop(window);
+	} else {
+		std::mem::forget(surface);
+		std::mem::forget(window);
+	}
+}
+
+/// The part of [`take_down`] that leaves the window alive: the desktop's mode back, and
+/// the window hidden where it can be.
+fn leave_screen(window: &Window) {
+	window_mode::restore_desktop(window);
+	if platform::window_end(window) != WindowEnd::Left {
+		window.set_visible(false);
+	}
+}
+
+/// Before a panic's message box: off the screen with the window, if the panic is on
+/// the window's own thread (this one), where the systems take a window's calls, and
+/// didn't come from winit. Winit holds a lock on the window's state while it changes it
+/// (X11's `shared_state_lock`, the window state on Windows and macOS), which each of
+/// these calls takes again: after a panic of its own, one may still be held, and the
+/// thread would wait on it for ever, with no box. Winit lets go of them before it calls
+/// the game's code, so after any other panic the calls are as safe in the panic hook as
+/// anywhere else on this thread. That includes putting the desktop's mode back (on X11
+/// a request to the X server, which keeps the game's mode otherwise): nothing after
+/// the box would. After a panic in winit the window stays under the box, until the
+/// process ends.
+fn leave_screen_on_a_crash(window: &Arc<Window>) {
+	let (window, thread) = (Arc::downgrade(window), std::thread::current().id());
+	bb_app::failure::before_crash_box(move |panic| {
+		if std::thread::current().id() == thread && !bb_app::failure::panicked_in(panic, "winit") {
+			if let Some(window) = window.upgrade() {
+				leave_screen(&window);
+			}
+		}
+	});
+}
+
+/// The window and its surface while the game starts on them. A start that fails takes
+/// them down as [`Running::close`] does ([`take_down`]; seen when a machine's GPU
+/// couldn't paint the UI page).
 struct Unfinished(Option<(Arc<Window>, wgpu::Surface<'static>)>);
 
 impl Unfinished {
@@ -100,10 +153,9 @@ impl Unfinished {
 
 impl Drop for Unfinished {
 	fn drop(&mut self) {
-		if let Some((window, _)) = &self.0 {
-			window_mode::restore_desktop(window);
+		if let Some((window, surface)) = self.0.take() {
+			take_down(window, surface);
 		}
-		std::mem::forget(self.0.take());
 	}
 }
 
@@ -386,9 +438,10 @@ impl App {
 			.instance
 			.create_surface(window.clone())
 			.map_err(|e| format!("no surface for the window: {e}"))?;
-		// Left to the process's end if the start fails from here on (see `Unfinished`).
+		// Taken down if the start fails from here on (see `Unfinished`).
 		let unfinished = Unfinished(Some((window, surface)));
 		let (window, surface) = unfinished.parts();
+		leave_screen_on_a_crash(window);
 		let icon = bb_app::icon::show(&window, event_loop);
 		// Opened with what the front wants if the adapter has it; whether that's enough is
 		// the requirements' call, which says what is missing.
@@ -574,23 +627,17 @@ impl App {
 }
 
 impl Running {
-	/// Take it down at exit: the game goes, but the window and the surface drawn to it
-	/// are left to the process's end. Under gamescope's Vulkan layer
-	/// (`ENABLE_GAMESCOPE_WSI`, on in every game gamescope runs), destroying the surface
-	/// also destroys the window's own `wl_surface`, before its role (traced:
-	/// `wl_surface.destroy` among the swapchain's teardown, then winit's
-	/// `xdg_toplevel.destroy`), and the window's teardown then crashes on the freed
-	/// object in libwayland. The window can't go first: the surface must not outlive it.
-	/// A monitor the game had in a mode of its own goes back to the desktop's first.
+	/// Take it down at exit: the game goes first, then what it drew with, then the window
+	/// and the surface drawn to it ([`take_down`]).
 	fn close(self) {
 		if let Some(usage) = self.game.texture_usage() {
 			report_usage(&usage, &self.game.renderer_memory());
 		}
-		let Running { window, surface, game, .. } = self;
-		window_mode::restore_desktop(&window);
+		let Running { window, surface, game, presenter, target, gpu, _icon: icon, .. } = self;
 		drop(game);
-		std::mem::forget(surface);
-		std::mem::forget(window);
+		drop((presenter, target, icon));
+		take_down(window, surface);
+		drop(gpu);
 	}
 
 	/// Pace undrawn frames no faster than the refresh of the monitor the window is on,
