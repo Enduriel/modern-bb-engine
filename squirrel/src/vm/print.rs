@@ -82,9 +82,10 @@ impl VmContext {
 	}
 }
 
-/// Borrow the VM's `VmContext` (set in `SQVM::new`), or `None` if absent.
+/// Borrow the VM's `VmContext` (set in `SQVM::new` on the root VM, which a coroutine's
+/// handle leads to), or `None` if absent.
 unsafe fn context<'a>(vm: squirrel_sys::HSQUIRRELVM) -> Option<&'a VmContext> {
-	let ptr = unsafe { squirrel_sys::sq_getforeignptr(vm) } as *const VmContext;
+	let ptr = unsafe { squirrel_sys::sq_getforeignptr(squirrel_sys::sq_getrootvm(vm)) } as *const VmContext;
 	if ptr.is_null() {
 		None
 	} else {

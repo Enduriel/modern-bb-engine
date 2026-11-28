@@ -24,6 +24,8 @@ mod float_format_tests;
 mod lookup_cache_tests;
 #[cfg(test)]
 mod stdlib_parity_tests;
+#[cfg(test)]
+mod thread_tests;
 
 pub use interrupt::{INTERRUPTED, Interrupter};
 pub(crate) use interrupt::requested as interrupt_requested;
@@ -63,15 +65,21 @@ impl SQVM {
 		SQVM { ptr }
 	}
 
+	/// The VM's `VmContext`: the root VM's foreign pointer. A coroutine's handle (what a
+	/// native called from a `::newthread` thread gets) has none of its own.
+	fn context_ptr(&self) -> *mut VmContext {
+		unsafe { squirrel_sys::sq_getforeignptr(squirrel_sys::sq_getrootvm(self.ptr)) as *mut VmContext }
+	}
+
 	fn context_ref(&self) -> &VmContext {
 		// SAFETY: as `context`; shared access only.
-		unsafe { &*(squirrel_sys::sq_getforeignptr(self.ptr) as *const VmContext) }
+		unsafe { &*self.context_ptr() }
 	}
 
 	fn context(&mut self) -> &mut VmContext {
-		// SAFETY: `new` installed a non-null `VmContext` as the foreign pointer and
-		// only `Drop` clears it; `&mut self` ensures exclusive access.
-		unsafe { &mut *(squirrel_sys::sq_getforeignptr(self.ptr) as *mut VmContext) }
+		// SAFETY: `new` installed a non-null `VmContext` as the root VM's foreign pointer
+		// and only `Drop` clears it; `&mut self` ensures exclusive access.
+		unsafe { &mut *self.context_ptr() }
 	}
 
 	/// Route the VM's `print` output to `handler` instead of stdout.
@@ -201,7 +209,7 @@ impl Drop for SQVM {
 			// Take back the boxed `VmContext` we installed as the foreign pointer,
 			// then close the VM and drop it. Closing first means no callback can
 			// fire against a freed context.
-			let context = squirrel_sys::sq_getforeignptr(self.ptr) as *mut VmContext;
+			let context = self.context_ptr();
 			// The objects `sq_close` frees drop their Rust state, and with it any
 			// strong refs they hold; those must not release against the closing VM
 			// (see `closing`).
