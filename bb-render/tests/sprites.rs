@@ -4,7 +4,7 @@
 //! when no GPU adapter is available.
 
 use bb_assets::{BrushFrame, Image};
-use bb_render::sprite::{SceneUniforms, SpriteRenderer};
+use bb_render::sprite::{ADDITIVE, Quad, SceneUniforms, SpriteRenderer};
 use bb_render::world::{Look, frame_quad};
 use bb_render::{Gpu, GpuTexture, RenderTarget};
 
@@ -101,4 +101,47 @@ fn onto_transparency_alpha_is_kept_and_colour_premultiplied() {
 	// glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA), as
 	// the original draws portraits: alpha 128, not 128 x 128 / 255.
 	assert_eq!(pixel(&image, 0, 0), [128, 0, 0, 128]);
+}
+
+#[test]
+fn an_additive_quad_adds_and_the_next_one_blends_again() {
+	let gpu = match Gpu::headless() {
+		Ok(gpu) => gpu,
+		Err(e) => {
+			bb_engine::harness::skip(&e);
+			return;
+		}
+	};
+	let white = GpuTexture::upload(
+		&gpu,
+		"white",
+		&Image {
+			width: 1,
+			height: 1,
+			rgba: vec![255; 4],
+		},
+	);
+	let quad = |[left, right]: [f32; 2], color: [u8; 4], flags: u32| Quad {
+		texture: 0,
+		corners: [[left, 1.0], [right, 1.0], [right, -1.0], [left, -1.0]],
+		uv: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+		color,
+		corner_colors: None,
+		overlay: [0; 4],
+		factor: 0.0,
+		saturation: 1.0,
+		flags,
+		level: 0,
+	};
+	// The battle hover hex's colour, added over both pixels; then an opaque red over the
+	// right one, blended as any sprite.
+	let quads = [quad([-1.0, 1.0], [0x33, 0x33, 0x33, 255], ADDITIVE), quad([0.0, 1.0], RED, 1)];
+	let renderer = SpriteRenderer::new(&gpu);
+	let target = RenderTarget::new(&gpu, 2, 1);
+	let scene = SceneUniforms::centered([0.0, 0.0], 2.0, 2.0);
+	renderer.draw(&gpu, &target, &scene, Some([0.4, 0.4, 0.4, 1.0]), &quads, &[&white]);
+	let image = target.read(&gpu).expect("read back");
+	// 0.4 of 255 is 102; adding 0x33 (51) makes 153.
+	assert_eq!(&pixel(&image, 0, 0)[..3], &[153, 153, 153]);
+	assert_eq!(&pixel(&image, 1, 0)[..3], &RED[..3]);
 }

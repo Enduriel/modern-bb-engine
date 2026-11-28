@@ -134,7 +134,8 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
 	if f.factor != 0.0 {
 		col = vec4<f32>(col.rgb * (1.0 - f.factor) + f.color1.rgb * f.factor, col.a);
 	}
-	if f.flags == 0u {
+	// Lit unless a flag says otherwise; the top bit only chooses the blend (`ADDITIVE`).
+	if (f.flags & 0x7fffffffu) == 0u {
 		return u.ambient_color * col;
 	}
 	return col;

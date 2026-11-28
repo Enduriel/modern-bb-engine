@@ -104,15 +104,25 @@ pub struct Quad {
 	pub overlay: [u8; 4],
 	pub factor: f32,
 	pub saturation: f32,
-	/// 0 = lit by the ambient colour, anything else = unlit.
+	/// 0 = lit by the ambient colour, anything else = unlit; the [`ADDITIVE`] bit aside,
+	/// which adds it to what is drawn under it.
 	pub flags: u32,
 	/// The height level it's drawn at, for the depth of field.
 	pub level: u32,
 }
 
+/// A [`Quad::flags`] bit: the quad is added to what is under it, its colour times its
+/// alpha (`glBlendFunc(GL_SRC_ALPHA, GL_ONE)`, the original's battle hover hex), not
+/// blended over it. Lit or not by the other bits, as any quad. Streamed quads only. The
+/// top bit: the brush flags some quads carry as their "unlit" (`0x13`, `0x403`) never
+/// reach it.
+pub const ADDITIVE: u32 = 1 << 31;
+
 /// The sprite program and its fixed GPU objects.
 pub struct SpriteRenderer {
 	pipeline: wgpu::RenderPipeline,
+	/// The same program adding its quads to the target (see [`ADDITIVE`]).
+	additive: wgpu::RenderPipeline,
 	/// The same program drawing quads kept as instances (see [`instances`]).
 	instanced: wgpu::RenderPipeline,
 	instances_layout: wgpu::BindGroupLayout,
@@ -206,38 +216,53 @@ impl SpriteRenderer {
 			dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
 			operation: wgpu::BlendOperation::Add,
 		};
-		let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-			label: Some("sprite"),
-			layout: Some(&layout),
-			vertex: wgpu::VertexState {
-				module: &shader,
-				entry_point: Some("vs_main"),
-				compilation_options: Default::default(),
-				buffers: &[Some(wgpu::VertexBufferLayout {
-					array_stride: VERTEX_SIZE,
-					step_mode: wgpu::VertexStepMode::Vertex,
-					attributes: &attributes,
-				})],
+		// The streamed quads' program, blending as `blend` says.
+		let streamed = |label: &str, blend: wgpu::BlendState| {
+			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+				label: Some(label),
+				layout: Some(&layout),
+				vertex: wgpu::VertexState {
+					module: &shader,
+					entry_point: Some("vs_main"),
+					compilation_options: Default::default(),
+					buffers: &[Some(wgpu::VertexBufferLayout {
+						array_stride: VERTEX_SIZE,
+						step_mode: wgpu::VertexStepMode::Vertex,
+						attributes: &attributes,
+					})],
+				},
+				primitive: wgpu::PrimitiveState::default(),
+				depth_stencil: None,
+				multisample: wgpu::MultisampleState::default(),
+				fragment: Some(wgpu::FragmentState {
+					module: &shader,
+					entry_point: Some("fs_main"),
+					compilation_options: Default::default(),
+					targets: &[Some(wgpu::ColorTargetState {
+						format: TARGET_FORMAT,
+						blend: Some(blend),
+						write_mask: wgpu::ColorWrites::ALL,
+					})],
+				}),
+				multiview_mask: None,
+				cache: None,
+			})
+		};
+		let pipeline = streamed(
+			"sprite",
+			wgpu::BlendState {
+				color: blend,
+				alpha: blend_alpha,
 			},
-			primitive: wgpu::PrimitiveState::default(),
-			depth_stencil: None,
-			multisample: wgpu::MultisampleState::default(),
-			fragment: Some(wgpu::FragmentState {
-				module: &shader,
-				entry_point: Some("fs_main"),
-				compilation_options: Default::default(),
-				targets: &[Some(wgpu::ColorTargetState {
-					format: TARGET_FORMAT,
-					blend: Some(wgpu::BlendState {
-						color: blend,
-						alpha: blend_alpha,
-					}),
-					write_mask: wgpu::ColorWrites::ALL,
-				})],
-			}),
-			multiview_mask: None,
-			cache: None,
-		});
+		);
+		// The battle hover hex's (see `ADDITIVE`): glBlendFunc(GL_SRC_ALPHA, GL_ONE), for
+		// the colour and the alpha alike (`0x55ea6f`).
+		let add = wgpu::BlendComponent {
+			src_factor: wgpu::BlendFactor::SrcAlpha,
+			dst_factor: wgpu::BlendFactor::One,
+			operation: wgpu::BlendOperation::Add,
+		};
+		let additive = streamed("sprite additive", wgpu::BlendState { color: add, alpha: add });
 		let instances_layout = instances::layout(gpu);
 		let instanced_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 			label: Some("sprite instanced"),
@@ -307,6 +332,7 @@ impl SpriteRenderer {
 		let blank = GpuTexture::upload(gpu, "blank", &blank_image);
 		SpriteRenderer {
 			pipeline,
+			additive,
 			instanced,
 			instances_layout,
 			uniforms,
@@ -425,7 +451,7 @@ impl SpriteRenderer {
 						.into_iter()
 						.map(|call| {
 							let group = self.texture_group(gpu, &call.slots, textures);
-							(call.quads, group)
+							(call.quads, group, call.additive)
 						})
 						.collect();
 					(base, calls)
@@ -444,13 +470,15 @@ impl SpriteRenderer {
 	/// Record `parts[range]` (as [`prepare`](Self::prepare)d) into `pass`.
 	pub(crate) fn record(&self, pass: &mut wgpu::RenderPass, prepared: &Prepared, parts: &[Part], range: Range<usize>) {
 		pass.set_bind_group(0, &self.uniform_group, &[]);
-		// Which pipeline is set: none yet, the vertex buffers' or the instances'.
+		// Which pipeline is set: none yet, one of the vertex buffers' or the instances'.
 		let mut set = None;
-		let plain = |pass: &mut wgpu::RenderPass, set: &mut Option<bool>| {
-			if *set != Some(false) {
-				pass.set_pipeline(&self.pipeline);
-				pass.set_index_buffer(prepared.indices.slice(..), wgpu::IndexFormat::Uint32);
-				*set = Some(false);
+		let vertices = |pass: &mut wgpu::RenderPass, set: &mut Option<Pipeline>, want: Pipeline| {
+			if *set != Some(want) {
+				if !matches!(set, Some(Pipeline::Plain | Pipeline::Additive)) {
+					pass.set_index_buffer(prepared.indices.slice(..), wgpu::IndexFormat::Uint32);
+				}
+				pass.set_pipeline(if want == Pipeline::Additive { &self.additive } else { &self.pipeline });
+				*set = Some(want);
 			}
 		};
 		for (i, part) in parts.iter().enumerate().filter(|(i, _)| range.contains(i)) {
@@ -460,10 +488,10 @@ impl SpriteRenderer {
 					if calls.is_empty() {
 						continue;
 					}
-					plain(pass, &mut set);
 					let (buffer, bytes) = &prepared.vertices;
 					pass.set_vertex_buffer(0, buffer.slice(..*bytes));
-					for (quads, group) in calls {
+					for (quads, group, additive) in calls {
+						vertices(pass, &mut set, if *additive { Pipeline::Additive } else { Pipeline::Plain });
 						pass.set_bind_group(1, group, &[]);
 						let (first, end) = ((base + quads.start) as u32, (base + quads.end) as u32);
 						pass.draw_indexed(first * 6..end * 6, 0, 0..1);
@@ -474,7 +502,7 @@ impl SpriteRenderer {
 					if calls.is_empty() {
 						continue;
 					}
-					plain(pass, &mut set);
+					vertices(pass, &mut set, Pipeline::Plain);
 					pass.set_vertex_buffer(0, buffer.slice(..));
 					for (quads, group) in calls.iter() {
 						pass.set_bind_group(1, *group, &[]);
@@ -486,10 +514,10 @@ impl SpriteRenderer {
 					if calls.is_empty() {
 						continue;
 					}
-					if set != Some(true) {
+					if set != Some(Pipeline::Instanced) {
 						pass.set_pipeline(&self.instanced);
 						pass.set_bind_group(2, instances, &[]);
-						set = Some(true);
+						set = Some(Pipeline::Instanced);
 					}
 					for (entries, group) in calls.iter() {
 						pass.set_bind_group(1, *group, &[]);
@@ -635,8 +663,17 @@ pub(crate) struct Prepared {
 	instances: Option<wgpu::BindGroup>,
 }
 
-/// A streamed part's call: its quads (from the part's first) and bind group.
-type StreamedCall = (Range<usize>, wgpu::BindGroup);
+/// A streamed part's call: its quads (from the part's first), bind group, and whether
+/// they're [`ADDITIVE`].
+type StreamedCall = (Range<usize>, wgpu::BindGroup, bool);
+
+/// The program a pass has set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipeline {
+	Plain,
+	Additive,
+	Instanced,
+}
 
 /// A pass over `target` of `encoder`, clearing it to `clear` first (if given).
 pub(crate) fn begin_pass<'e>(
@@ -667,24 +704,29 @@ pub(crate) fn begin_pass<'e>(
 	})
 }
 
-/// A run of consecutive quads drawn by one call, and the atlases bound for it.
+/// A run of consecutive quads drawn by one call, the atlases bound for it, and whether
+/// they're [`ADDITIVE`].
 #[derive(Debug, PartialEq)]
 struct Call {
 	quads: std::ops::Range<usize>,
 	slots: Vec<usize>,
+	additive: bool,
 }
 
-/// Split `quads` into draw calls of at most [`SLOTS`] distinct atlases, keeping order.
+/// Split `quads` into draw calls of at most [`SLOTS`] distinct atlases and one blend,
+/// keeping order.
 fn batch(quads: &[Quad]) -> Vec<Call> {
 	let mut calls: Vec<Call> = Vec::new();
 	for (index, quad) in quads.iter().enumerate() {
-		let fits = calls
-			.last()
-			.is_some_and(|call| call.slots.contains(&quad.texture) || call.slots.len() < SLOTS);
+		let additive = quad.flags & ADDITIVE != 0;
+		let fits = calls.last().is_some_and(|call| {
+			call.additive == additive && (call.slots.contains(&quad.texture) || call.slots.len() < SLOTS)
+		});
 		if !fits {
 			calls.push(Call {
 				quads: index..index,
 				slots: Vec::new(),
+				additive,
 			});
 		}
 		let call = calls.last_mut().expect("a call exists");
@@ -887,16 +929,29 @@ mod tests {
 			calls[0],
 			Call {
 				quads: 0..9,
-				slots: (0..8).collect()
+				slots: (0..8).collect(),
+				additive: false
 			}
 		);
 		assert_eq!(
 			calls[1],
 			Call {
 				quads: 9..11,
-				slots: vec![8, 0]
+				slots: vec![8, 0],
+				additive: false
 			}
 		);
+	}
+
+	#[test]
+	fn an_additive_run_gets_calls_of_its_own() {
+		let added = Quad {
+			flags: ADDITIVE,
+			..quad(0)
+		};
+		let calls = batch(&[quad(0), added, added, quad(0)]);
+		let runs: Vec<(Range<usize>, bool)> = calls.iter().map(|c| (c.quads.clone(), c.additive)).collect();
+		assert_eq!(runs, [(0..1, false), (1..3, true), (3..4, false)]);
 	}
 
 	#[test]
