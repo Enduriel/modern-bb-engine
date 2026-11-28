@@ -16,6 +16,11 @@
 //! `unregisterThinker` during the pass does nothing, as in the original (an entity
 //! leaves the list by dying).
 //!
+//! A callback that empties the world (`World.clearScene()`, a load) ends the pass: the
+//! thinkers it had left went with the scene, and the ones of a scene made since are the
+//! next pass's. (Ours to define: the pass walks record indices, which a clear voids.
+//! What the original does there is not probed.)
+//!
 //! Divergence: the original draws each entity's interval from an engine RNG separate
 //! from the script one. We derive it from the entity id, so runs are deterministic.
 
@@ -130,12 +135,16 @@ pub(super) fn run_pass(m: &Machine, vm: &SQVM) -> Result<(), String> {
 }
 
 fn think_all(m: &Machine, vm: &SQVM, now: f32, real_now: i64) -> Result<(), String> {
+	let scene = super::scene_of(m);
 	let mut i = 0;
 	loop {
 		// A faded-out entity dies here (dropped from the list below).
 		let pending = m.borrow().thinkers.list.get(i).copied();
 		if let Some(idx) = pending {
 			super::reap(m, vm, idx, real_now)?;
+			if super::scene_of(m) != scene {
+				return Ok(());
+			}
 		}
 		// Decide under the borrow; run the script without it.
 		let call = {
@@ -165,6 +174,9 @@ fn think_all(m: &Machine, vm: &SQVM, now: f32, real_now: i64) -> Result<(), Stri
 		};
 		let (idx, entity) = call;
 		ignore_missing(entity.call_method(vm, "onUpdate", ()))?;
+		if super::scene_of(m) != scene {
+			return Ok(());
+		}
 		if m.borrow().entities[idx].alive {
 			i += 1;
 		} else {

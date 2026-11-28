@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use squirrel::{SQVM, SqStrongRef};
 
-use super::{EntityMachine, LabelData, SpriteData, create_entity, think};
+use super::{EntityMachine, LabelData, SpriteData, create_entity, still_loading};
 use crate::native::save::stream::{SaveReader, SaveWriter};
 use crate::native::save::{LoadCx, SaveCx, SavePart};
 
@@ -197,14 +197,7 @@ impl SavePart for EntitiesPart {
 
 	fn load(&self, cx: &LoadCx) -> Result<(), String> {
 		let vm = cx.vm;
-		{
-			let mut m = self.0.borrow_mut();
-			m.entities.clear();
-			m.by_identity.clear();
-			m.by_id.clear();
-			m.dead.clear();
-			m.thinkers = think::Thinkers::default();
-		}
+		self.0.borrow_mut().drop_entities();
 		let count = cx.reader.borrow_mut().u32()?;
 		for _ in 0..count {
 			let (path, id, q, r, flags) = {
@@ -212,8 +205,10 @@ impl SavePart for EntitiesPart {
 				(rd.str()?, rd.i64()?, rd.i64()?, rd.i64()?, Flags::read(&mut rd)?)
 			};
 			let (entity, idx) = create_entity(&self.0, vm, &path, id, q, r)?;
+			let scene = super::scene_of(&self.0);
 			apply(&self.0, idx, &flags);
 			entity.call_method(vm, "onInit", ())?;
+			still_loading(&self.0, scene, &path, "onInit")?;
 			// The saved state wins over what onInit set up.
 			apply(&self.0, idx, &flags);
 			restore_handles(&self.0, vm, idx, cx)?;

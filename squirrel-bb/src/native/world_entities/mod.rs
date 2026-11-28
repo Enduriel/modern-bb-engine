@@ -238,6 +238,10 @@ struct EntityMachine {
 	/// Entity ids, shared with the battle's units (see `entity_ids`).
 	ids: EntityIds,
 	entities: Vec<EntityRecord>,
+	/// Which scene `entities` is: counts the times they were all dropped at once (see
+	/// [`EntityMachine::drop_entities`]). A record index kept across a call into the
+	/// scripts is only good while this is unchanged (see [`scene_of`]).
+	scene: u64,
 	/// Every class-level identity of every entity → its record index in `entities`.
 	by_identity: IdentityMap<usize>,
 	/// Entity id → its record index in `entities` (`getEntityByID`); the living only.
@@ -292,6 +296,19 @@ impl EntityMachine {
 		Some(&mut self.entities[i])
 	}
 
+	/// Forget every entity and thinker at once (a cleared scene, a load), running no
+	/// script. Whatever a script callback was in the middle of (a think or sight pass,
+	/// an entity's death or creation) sees a new [`scene`](Self::scene) when the
+	/// callback returns, and leaves the records alone: its indices are the old scene's.
+	fn drop_entities(&mut self) {
+		self.entities.clear();
+		self.by_identity.clear();
+		self.by_id.clear();
+		self.dead.clear();
+		self.thinkers = think::Thinkers::default();
+		self.scene += 1;
+	}
+
 	/// Entity `idx` as an [`Owner`] of sprites.
 	fn owner(&self, idx: usize) -> Owner {
 		(idx, self.entities[idx].id)
@@ -312,6 +329,24 @@ impl EntityMachine {
 pub(super) fn scene_shown(vm: &SQVM) -> Result<bool, String> {
 	let world = SqTable::root(vm).get::<SqStrongRef>("World").ok_or("World missing")?;
 	Ok(world.call_method_ret::<bool, _>(vm, "isVisible", ())?.unwrap_or(true))
+}
+
+/// Which scene the entities are (see [`EntityMachine::scene`]). Code that keeps a record
+/// index across a call into the scripts reads this before the call and again after it:
+/// if a script emptied the world meanwhile (`World.clearScene()`, a load), the index is
+/// void, or already another entity's.
+fn scene_of(m: &Rc<RefCell<EntityMachine>>) -> u64 {
+	m.borrow().scene
+}
+
+/// For a load creating the entity of script `path`: an error if its `hook` emptied the
+/// world (scene `scene` is no more), since the record the load would go on filling went
+/// with it.
+fn still_loading(m: &Rc<RefCell<EntityMachine>>, scene: u64, path: &str, hook: &str) -> Result<(), String> {
+	if scene_of(m) == scene {
+		return Ok(());
+	}
+	Err(format!("load: {hook} of {path} emptied the world it was being loaded into"))
 }
 
 /// Ignore a "no method" error (an optional hook the entity didn't define), but
@@ -477,25 +512,30 @@ fn spawn(
 
 /// Kill entity `idx`: it stops being alive, then its script `onFinish` (which frees its
 /// tile and unregisters it from the managers) runs, once. Verified against the original.
+/// An `onFinish` that empties the world has dropped the record with the rest.
 fn kill(m: &Rc<RefCell<EntityMachine>>, vm: &SQVM, idx: usize) -> Result<(), String> {
-	let entity = {
+	let (entity, scene) = {
 		let mut machine = m.borrow_mut();
+		let scene = machine.scene;
 		let rec = &mut machine.entities[idx];
 		if !rec.alive {
 			return Ok(());
 		}
 		rec.alive = false;
 		crate::native::world_scene_changes::note();
-		rec.entity.clone()
+		(rec.entity.clone(), scene)
 	};
 	let Some(entity) = entity else { return Ok(()) };
 	let finished = ignore_missing(entity.call_method(vm, "onFinish", ()));
-	release(m, vm, idx);
+	if scene_of(m) == scene {
+		release(m, vm, idx);
+	}
 	finished
 }
 
 /// Kill entity `idx` if its `fadeAndDie` delay has run out by real time `now` (ms).
-/// Returns whether it is dead.
+/// Returns whether it is dead. Its `onFinish` may have emptied the world: a caller that
+/// goes on to use `idx` checks [`scene_of`] first.
 fn reap(m: &Rc<RefCell<EntityMachine>>, vm: &SQVM, idx: usize, now: i64) -> Result<bool, String> {
 	let due = {
 		let machine = m.borrow();
@@ -738,6 +778,7 @@ impl WorldEntities {
 				label_class: None,
 				ids: EntityIds::default(),
 				entities: Vec::new(),
+				scene: 0,
 				by_identity: IdentityMap::default(),
 				by_id: IdentityMap::default(),
 				dead: Vec::new(),

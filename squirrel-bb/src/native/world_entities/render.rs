@@ -20,6 +20,11 @@
 //! Also `World.render()`, which with fog on uncovers the map around the player's view
 //! every frame, and `World.prepareRender()`, which only prepares drawing.
 //!
+//! A callback that empties the world (`World.clearScene()`, a load) ends the sight pass:
+//! the entities it had left went with the scene, and the ones of a scene made since are
+//! the next pass's. (Ours to define: the pass walks record indices, which a clear voids.
+//! What the original does there is not probed.)
+//!
 //! Divergence: the original only draws (and so only discovers) entities on screen. The
 //! camera follows the player and the vision radius is smaller than the screen, so
 //! headless every entity is considered drawn.
@@ -139,8 +144,13 @@ pub(super) fn run_pass(m: &Machine, vm: &SQVM) -> Result<(), String> {
 /// Each entity of `order` (by id) comes into sight or goes out of it, and a dying one
 /// whose fade is over dies.
 fn sight_pass(m: &Machine, vm: &SQVM, order: Vec<usize>, fog: bool, now: i64) -> Result<(), String> {
+	let scene = super::scene_of(m);
 	for idx in order {
-		if super::reap(m, vm, idx, now)? {
+		let dead = super::reap(m, vm, idx, now)?;
+		if super::scene_of(m) != scene {
+			return Ok(());
+		}
+		if dead {
 			continue;
 		}
 		// Decide under the borrow; fade and run the callbacks without it.
@@ -183,11 +193,15 @@ fn sight_pass(m: &Machine, vm: &SQVM, order: Vec<usize>, fog: bool, now: i64) ->
 		};
 		fade_sprites(m, vm, idx, Fade::Alpha(0), seconds);
 		fade_sprites(m, vm, idx, Fade::In(FADE_MS), seconds);
-		{
-			if first {
-				ignore_missing(entity.call_method(vm, "onDiscovered", ()))?;
+		if first {
+			ignore_missing(entity.call_method(vm, "onDiscovered", ()))?;
+			if super::scene_of(m) != scene {
+				return Ok(());
 			}
-			ignore_missing(entity.call_method(vm, "onVisibleToPlayer", ()))?;
+		}
+		ignore_missing(entity.call_method(vm, "onVisibleToPlayer", ()))?;
+		if super::scene_of(m) != scene {
+			return Ok(());
 		}
 	}
 	Ok(())

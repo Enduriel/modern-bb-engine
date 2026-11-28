@@ -10,7 +10,7 @@
 use squirrel::{SQVM, SqStrongRef};
 
 use super::footprints::Footprint;
-use super::{SpriteData, WorldEntities, create_entity, ignore_missing};
+use super::{SpriteData, WorldEntities, create_entity, ignore_missing, still_loading};
 use crate::class_name_hash;
 use crate::native::save::original::game_entity::GameEntity;
 use crate::native::save::original::record::{Body, Head, SceneEntity, WorldEntityPart, type_id};
@@ -82,11 +82,7 @@ impl WorldEntities {
 	/// Forget every entity (the original's `World.clear` before a load; nothing runs).
 	pub(crate) fn clear_for_load(&self) {
 		let mut m = self.machine.borrow_mut();
-		m.entities.clear();
-		m.by_identity.clear();
-		m.by_id.clear();
-		m.dead.clear();
-		m.thinkers = super::think::Thinkers::default();
+		m.drop_entities();
 		m.footprints = super::footprints::Footprints::default();
 		crate::native::world_scene_changes::note();
 	}
@@ -114,6 +110,7 @@ impl WorldEntities {
 		let pos = (f64::from(head.pos.0), f64::from(head.pos.1));
 		let (q, r) = world_layout::world_to_tile(pos.0, pos.1, dims.0, dims.1);
 		let (entity, idx) = create_entity(&self.machine, vm, path, id, q, r)?;
+		let scene = super::scene_of(&self.machine);
 		{
 			let mut m = self.machine.borrow_mut();
 			if m.ids.peek() <= id {
@@ -130,7 +127,9 @@ impl WorldEntities {
 			rec.important = part.important;
 		}
 		entity.call_method(vm, "onInit", ())?;
+		still_loading(&self.machine, scene, path, "onInit")?;
 		ignore_missing(entity.call_method(vm, "onAfterInit", ()))?;
+		still_loading(&self.machine, scene, path, "onAfterInit")?;
 		let (sprite_class, sprites) = {
 			let mut m = self.machine.borrow_mut();
 			m.entities[idx].faction = part.game.faction.into();
