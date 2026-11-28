@@ -60,6 +60,26 @@ impl<T: 'static> ClassBuilder<T> {
 		self
 	}
 
+	/// [`property`](Self::property) for a payload that may be unable to answer (a handle
+	/// into something that no longer exists): a getter or setter that fails raises its
+	/// error in the script.
+	pub fn property_try<G: FieldValue + 'static>(
+		mut self,
+		name: &str,
+		get: impl Fn(&T) -> Result<G, String> + 'static,
+		set: impl Fn(&mut T, G) -> Result<(), String> + 'static,
+	) -> Self {
+		self.properties.push((name.to_string(), Property::new_try(get, set)));
+		self
+	}
+
+	/// [`property_ro`](Self::property_ro) with a getter that may fail (see
+	/// [`property_try`](Self::property_try)).
+	pub fn property_ro_try<G: FieldValue + 'static>(mut self, name: &str, get: impl Fn(&T) -> Result<G, String> + 'static) -> Self {
+		self.properties.push((name.to_string(), Property::new_ro_try(get)));
+		self
+	}
+
 	/// Add a read-only property `name` backed by a typed getter over the payload: it has
 	/// no setter (no slot in `__setTable`), so writing it raises "the index '…' does not
 	/// exist", as a Sqrat property without one does.
@@ -80,6 +100,13 @@ impl<T: 'static> ClassBuilder<T> {
 	) -> Self {
 		self.properties
 			.push((name.to_string(), Property::new_obj_ro(get)));
+		self
+	}
+
+	/// [`property_obj`](Self::property_obj) with a getter that may fail (see
+	/// [`property_try`](Self::property_try)).
+	pub fn property_obj_try(mut self, name: &str, get: impl Fn(&T, &SQVM) -> Result<SqStrongRef, String> + 'static) -> Self {
+		self.properties.push((name.to_string(), Property::new_obj_ro_try(get)));
 		self
 	}
 

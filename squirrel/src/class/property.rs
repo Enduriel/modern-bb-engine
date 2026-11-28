@@ -103,10 +103,12 @@ impl FieldValue for crate::SqBytes {
 
 /// A single named property: a getter that pushes the field and a setter that
 /// reads a value off the stack and writes the field. Both are type-erased over
-/// the field's scalar type.
+/// the field's scalar type. Either may fail (a payload that can no longer answer, see
+/// [`ClassBuilder::property_try`](super::ClassBuilder::property_try)): a getter that
+/// fails pushes nothing, and the error is raised in the script.
 pub(crate) struct Property<T> {
 	#[allow(clippy::type_complexity)]
-	pub(crate) get: Box<dyn Fn(&T, &SQVM)>,
+	pub(crate) get: Box<dyn Fn(&T, &SQVM) -> Result<(), String>>,
 	#[allow(clippy::type_complexity)]
 	pub(crate) set: Box<dyn Fn(&mut T, &SQVM, i64) -> Result<(), String>>,
 	/// Whether it has a setter (a slot in `__setTable`).
@@ -123,7 +125,10 @@ impl<T: 'static> Property<T> {
 		set: impl Fn(&mut T, G) + 'static,
 	) -> Self {
 		Property {
-			get: Box::new(move |t, vm| get(t).push_field(vm)),
+			get: Box::new(move |t, vm| {
+				get(t).push_field(vm);
+				Ok(())
+			}),
 			set: Box::new(move |t, vm, idx| match G::read_field(vm, idx) {
 				Some(value) => {
 					set(t, value);
@@ -136,11 +141,40 @@ impl<T: 'static> Property<T> {
 		}
 	}
 
+	/// [`new`](Self::new) with a getter and a setter that may fail.
+	pub(crate) fn new_try<G: FieldValue + 'static>(
+		get: impl Fn(&T) -> Result<G, String> + 'static,
+		set: impl Fn(&mut T, G) -> Result<(), String> + 'static,
+	) -> Self {
+		Property {
+			get: Box::new(move |t, vm| get(t).map(|value| value.push_field(vm))),
+			set: Box::new(move |t, vm, idx| match G::read_field(vm, idx) {
+				Some(value) => set(t, value),
+				None => Err(vm.wrong_value(idx, G::EXPECTED)),
+			}),
+			writable: true,
+			direct: true,
+		}
+	}
+
 	/// A read-only property of field type `G`: only a getter, in `__getTable`, so
 	/// writing it raises "the index '…' does not exist", as Sqrat's do.
 	pub(crate) fn new_ro<G: FieldValue + 'static>(get: impl Fn(&T) -> G + 'static) -> Self {
 		Property {
-			get: Box::new(move |t, vm| get(t).push_field(vm)),
+			get: Box::new(move |t, vm| {
+				get(t).push_field(vm);
+				Ok(())
+			}),
+			set: Box::new(|_t, _vm, _idx| Err("this property is read-only".to_string())),
+			writable: false,
+			direct: true,
+		}
+	}
+
+	/// [`new_ro`](Self::new_ro) with a getter that may fail.
+	pub(crate) fn new_ro_try<G: FieldValue + 'static>(get: impl Fn(&T) -> Result<G, String> + 'static) -> Self {
+		Property {
+			get: Box::new(move |t, vm| get(t).map(|value| value.push_field(vm))),
 			set: Box::new(|_t, _vm, _idx| Err("this property is read-only".to_string())),
 			writable: false,
 			direct: true,
@@ -153,7 +187,20 @@ impl<T: 'static> Property<T> {
 	/// `tile.Coords` that a scalar [`FieldValue`] can't express.
 	pub(crate) fn new_obj_ro(get: impl Fn(&T, &SQVM) -> SqStrongRef + 'static) -> Self {
 		Property {
-			get: Box::new(move |t, vm| get(t, vm).push(vm)),
+			get: Box::new(move |t, vm| {
+				get(t, vm).push(vm);
+				Ok(())
+			}),
+			set: Box::new(|_t, _vm, _idx| Err("this property is read-only".to_string())),
+			writable: false,
+			direct: false,
+		}
+	}
+
+	/// [`new_obj_ro`](Self::new_obj_ro) with a getter that may fail.
+	pub(crate) fn new_obj_ro_try(get: impl Fn(&T, &SQVM) -> Result<SqStrongRef, String> + 'static) -> Self {
+		Property {
+			get: Box::new(move |t, vm| get(t, vm).map(|value| value.push(vm))),
 			set: Box::new(|_t, _vm, _idx| Err("this property is read-only".to_string())),
 			writable: false,
 			direct: false,
@@ -170,9 +217,12 @@ impl<T: 'static> Property<T> {
 		set: impl Fn(&mut T, &SQVM, SqStrongRef) -> Result<(), String> + 'static,
 	) -> Self {
 		Property {
-			get: Box::new(move |t, vm| match get(t, vm) {
-				Some(value) => value.push(vm),
-				None => vm.push_null(),
+			get: Box::new(move |t, vm| {
+				match get(t, vm) {
+					Some(value) => value.push(vm),
+					None => vm.push_null(),
+				}
+				Ok(())
 			}),
 			set: Box::new(move |t, vm, idx| set(t, vm, SqStrongRef::from_stack(vm, idx))),
 			writable: true,
@@ -185,7 +235,10 @@ impl<T: 'static> Property<T> {
 	/// e.g. a render `Color` a script sets but nothing logic-relevant reads back.
 	pub(crate) fn new_noop() -> Self {
 		Property {
-			get: Box::new(|_t, vm| vm.push_null()),
+			get: Box::new(|_t, vm| {
+				vm.push_null();
+				Ok(())
+			}),
 			set: Box::new(|_t, _vm, _idx| Ok(())),
 			writable: true,
 			direct: true,
@@ -228,10 +281,10 @@ pub(crate) struct Getter<T> {
 impl<T: 'static> SqFunction for Getter<T> {
 	fn invoke(&mut self, vm: &SQVM) -> squirrel_sys::SQInteger {
 		match unsafe { payload_ptr::<T>(vm, 1) } {
-			Some(payload) => {
-				(self.prop.get)(unsafe { &(*payload).value }, vm);
-				1
-			}
+			Some(payload) => match (self.prop.get)(unsafe { &(*payload).value }, vm) {
+				Ok(()) => 1,
+				Err(error) => vm.throw_error(&error),
+			},
 			None => vm.throw_error("the getter's receiver is not an instance of this native class"),
 		}
 	}
@@ -259,7 +312,7 @@ impl<T: 'static> SqFunction for Setter<T> {
 
 /// A [`Getter`] as the VM calls it directly (`sq_setnativeaccessor`): `ud` is its
 /// property, `typetag` and `up` the instance's. Pushes the value, or declines (0) for an
-/// instance without a `T` payload, whose call raises the error.
+/// instance without a `T` payload or a getter that fails, whose call raises the error.
 pub(crate) unsafe extern "C" fn get_direct<T: 'static>(
 	vm: squirrel_sys::HSQUIRRELVM,
 	ud: squirrel_sys::SQUserPointer,
@@ -269,8 +322,10 @@ pub(crate) unsafe extern "C" fn get_direct<T: 'static>(
 	let Some(payload) = (unsafe { direct_payload::<T>(typetag, up) }) else { return 0 };
 	let vm = unsafe { SQVM::from_raw(vm) };
 	let prop = unsafe { &*(ud as *const Property<T>) };
-	(prop.get)(unsafe { &(*payload).value }, &vm); // pushes exactly one value
-	1
+	match (prop.get)(unsafe { &(*payload).value }, &vm) {
+		Ok(()) => 1, // pushed exactly one value
+		Err(_) => 0,
+	}
 }
 
 /// A [`Setter`] as the VM calls it directly, with the value on top of the stack. Declines
@@ -386,8 +441,10 @@ impl<T: 'static> SqFunction for GetMeta<T> {
 			let Some(payload) = (unsafe { payload_ptr::<T>(vm, 1) }) else {
 				return vm.throw_error("_get: receiver is not an instance of this native class");
 			};
-			(slot.prop.get)(unsafe { &(*payload).value }, vm); // pushes exactly one value
-			return 1;
+			return match (slot.prop.get)(unsafe { &(*payload).value }, vm) {
+				Ok(()) => 1, // pushed exactly one value
+				Err(error) => vm.throw_error(&error),
+			};
 		}
 		// A mod's accessor: call it as Sqrat does, with the instance as `this`.
 		unsafe { squirrel_sys::sq_push(ptr, 1) };

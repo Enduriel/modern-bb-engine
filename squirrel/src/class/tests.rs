@@ -450,3 +450,52 @@ fn direct_property_route_behaves_as_the_metamethods() {
 	)
 	.expect("the direct route behaves as the metamethods");
 }
+
+/// A property whose payload can't answer raises the getter's or setter's error, on the
+/// direct route, through the metamethods and through `__getTable`, and pushes nothing.
+#[test]
+fn fallible_properties_raise_their_errors() {
+	#[derive(Clone)]
+	struct Handle {
+		live: Rc<std::cell::Cell<bool>>,
+	}
+	let check = |h: &Handle| if h.live.get() { Ok(()) } else { Err("Handle: gone".to_string()) };
+	let mut vm = SQVM::new(1024);
+	let class = ClassBuilder::<Handle>::new("Handle")
+		.property_try("N", move |h: &Handle| check(h).map(|()| 1i64), move |h: &mut Handle, _v: i64| check(h))
+		.property_ro_try("Ro", move |h: &Handle| check(h).map(|()| true))
+		.property_obj_try("Obj", move |h: &Handle, vm: &SQVM| {
+			check(h)?;
+			Ok(crate::SqTable::new(vm).to_strong())
+		})
+		.build(&mut vm);
+	let live = Rc::new(std::cell::Cell::new(true));
+	let handle = Handle { live: live.clone() };
+	vm.register("make", move |vm: &SQVM| class.instantiate(vm, handle.clone()));
+	vm.run_script(
+		r#"
+		::h <- make();
+		function err(f) { try { f(); } catch (e) { return e; } return null; }
+		assert(h.N == 1 && h.Ro && typeof h.Obj == "table");
+		h.N = 2;
+		assert(::Handle.__getTable.N.call(h) == 1);
+		"#,
+		"live",
+	)
+	.expect("a live handle answers");
+	live.set(false);
+	vm.run_script(
+		r#"
+		assert(err(@() h.N) == "Handle: gone");
+		assert(err(@() h.Ro) == "Handle: gone");
+		assert(err(@() h.Obj) == "Handle: gone");
+		assert(err(@() h.N = 2) == "property 'N': Handle: gone");
+		assert(err(@() ::Handle.__getTable.N.call(h)) == "Handle: gone");
+		// Nothing was left behind on the stack by the failed reads.
+		local a = 1, b = 2;
+		assert(a + b == 3);
+		"#,
+		"gone",
+	)
+	.expect("a gone handle raises its errors");
+}
