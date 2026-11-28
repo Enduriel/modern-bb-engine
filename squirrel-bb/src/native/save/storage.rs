@@ -105,15 +105,15 @@ impl Storage {
 	/// the file: the load menu lists every save's, and reading whole saves (about 7 MB
 	/// each) for it took 0.4 to 0.6 s for 120 in bb, where this takes 1 ms (25 ms with
 	/// none of them cached; measured 2026-10-22; the original's took 0.14 s for 130,
-	/// cached). A header that doesn't fit in [`HEAD`]
-	/// (or a file that isn't a save) is read again whole.
+	/// cached). A header that doesn't fit in [`HEAD`] is read again whole; a file that
+	/// isn't a save is not (a `.sav` of any size can lie in the folder).
 	pub fn read_meta(&self, name: &str) -> Result<(Format, Meta), String> {
 		let head = self.read_head(name, HEAD)?;
-		let whole = head.len() < HEAD;
+		let again = head.len() == HEAD && header_cut_short(&head);
 		match decode(head, name) {
 			Ok((format, meta, _)) => Ok((format, meta)),
-			Err(e) if whole => Err(e),
-			Err(_) => decode(self.read(name)?, name).map(|(format, meta, _)| (format, meta)),
+			Err(_) if again => decode(self.read(name)?, name).map(|(format, meta, _)| (format, meta)),
+			Err(e) => Err(e),
 		}
 	}
 
@@ -198,6 +198,12 @@ fn commit(dir: &std::path::Path, temp: &std::path::Path, path: &std::path::Path)
 	#[cfg(not(unix))]
 	let _ = dir;
 	Ok(())
+}
+
+/// Whether `head`, the start of a file, starts as a save does, in either format: its
+/// header may then go on past `head`.
+fn header_cut_short(head: &[u8]) -> bool {
+	container::is_original(head) || head.starts_with(MAGIC)
 }
 
 /// Which format a file is in.
@@ -470,6 +476,15 @@ mod tests {
 			assert_eq!(storage.read(name).unwrap(), b"save");
 			storage.delete(name);
 		}
+	}
+
+	/// A long header is read again whole; a file that isn't a save at all is not.
+	#[test]
+	fn only_a_save_cut_short_is_read_whole() {
+		assert!(header_cut_short(&container::encode(&Meta::default(), &[])[..10]));
+		assert!(header_cut_short(&encode(&Meta::default(), &[])[..10]));
+		assert!(!header_cut_short(&[0; 2 * HEAD]));
+		assert!(!header_cut_short(b"not a save"));
 	}
 
 	#[test]
