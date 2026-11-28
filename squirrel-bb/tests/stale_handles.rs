@@ -216,3 +216,33 @@ fn a_query_whose_callback_resizes_the_world_map() {
 		)
 		.expect("the query stops at the map that is gone");
 }
+
+/// A navigation path found on a map that is gone: what reads the map raises the error,
+/// the bookkeeping of the path itself still answers.
+#[test]
+fn world_paths_from_a_map_that_is_gone() {
+	let engine = engine();
+	engine
+		.run_script(
+			r#"
+			::World.resizeScene(20, 20);
+			for (local x = 0; x < 20; x++)
+				for (local y = 0; y < 20; y++)
+					::World.getTileSquare(x, y).Type = 1;
+			local nav = ::World.getNavigator();
+			local p = nav.findPath(::World.getTileSquare(2, 2), ::World.getTileSquare(15, 15), nav.createSettings(), 0);
+			assert(p.getSize() > 3 && p.getCurrent() != null);
+			::World.resizeScene(4, 4);
+			foreach (f in [@() p.getCurrent(), @() p.getNext(), @() p.getNextNext(), @() p.getLast(),
+				@() p.isAtWaypoint(::createVec(0, 0)), @() p.pushBack(::World.getTileSquare(1, 1).Coords),
+				@() p.pushFront(::World.getTileSquare(1, 1).Coords)]) {
+				assert(::stale(f));
+			}
+			local n = p.getSize();
+			p.pop();
+			assert(p.getSize() == n - 1 && !p.isEmpty());
+			"#,
+			"world_paths",
+		)
+		.expect("a path of a map that is gone refuses to read it");
+}

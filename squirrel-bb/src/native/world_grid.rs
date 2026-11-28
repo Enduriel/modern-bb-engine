@@ -147,28 +147,47 @@ impl super::save::SavePart for GridPart {
 
 /// A navigation path returned by `World.getNavigator().findPath(...)`: the waypoint tile
 /// ids AFTER the start (callers track the start themselves), with a cursor the road
-/// phases advance via `getCurrent()`/`pop()`. Empty if unreachable.
+/// phases advance via `getCurrent()`/`pop()`. Empty if unreachable. Its ids are of the
+/// map that was live when it was found (see `map_epoch`): the members that read the map
+/// refuse a path whose map has been resized or loaded since.
 #[derive(Clone)]
 struct PathData {
 	grid: Rc<RefCell<GridState>>,
 	tiles: Vec<usize>,
 	cursor: usize,
+	epoch: MapEpoch,
+}
+
+/// The name of a `WorldNavigationPath` member, for its errors.
+macro_rules! path_member {
+	($name:expr) => {
+		concat!("WorldNavigationPath.", $name)
+	};
 }
 
 impl PathData {
+	/// `Ok` if the path is of the live map `g`, else the error `native` raises.
+	#[inline]
+	fn check(&self, g: &GridState, native: &str) -> Result<(), String> {
+		self.epoch.check(g.epoch, native, "path")
+	}
+
 	/// The axial `{X, Y}` of waypoint `at`.
-	fn coords_at(&self, vm: &SQVM, at: usize) -> Option<SqStrongRef> {
-		let id = *self.tiles.get(at)?;
+	fn coords_at(&self, vm: &SQVM, at: usize, native: &str) -> Result<Option<SqStrongRef>, String> {
 		let (q, r) = {
 			let g = self.grid.borrow();
+			self.check(&g, native)?;
+			let Some(&id) = self.tiles.get(at) else { return Ok(None) };
 			(g.tiles[id].q, g.tiles[id].r)
 		};
-		Some(coords(&self.grid, vm, q, r))
+		Ok(Some(coords(&self.grid, vm, q, r)))
 	}
 
 	/// The tile id of axial tile coordinates (a `vec2i`), if on the map.
-	fn tile_of(&self, TileCoords(q, r): TileCoords) -> Option<usize> {
-		self.grid.borrow().idx(q, world_layout::square_row(q, r))
+	fn tile_of(&self, TileCoords(q, r): TileCoords, native: &str) -> Result<Option<usize>, String> {
+		let g = self.grid.borrow();
+		self.check(&g, native)?;
+		Ok(g.idx(q, world_layout::square_row(q, r)))
 	}
 }
 
@@ -866,17 +885,17 @@ impl WorldGrid {
 								})
 							})
 						};
-						let class = g
-							.borrow()
-							.nav_path_class
-							.clone()
-							.ok_or("findPath: navigation-path class missing")?;
+						let (class, epoch) = {
+							let g = g.borrow();
+							(g.nav_path_class.clone().ok_or("findPath: navigation-path class missing")?, g.epoch)
+						};
 						Ok(Some(class.instantiate(
 							vm,
 							PathData {
 								grid: g.clone(),
 								tiles,
 								cursor: 0,
+								epoch,
 							},
 						)))
 					},
@@ -1281,15 +1300,7 @@ fn build_world_navigation_path_class(vm: &mut SQVM) -> SqClass<PathData> {
 		})
 		.method(
 			"getCurrent",
-			|p: &mut PathData, vm: &SQVM| -> Option<SqStrongRef> {
-				let id = *p.tiles.get(p.cursor)?;
-				let (q, r) = {
-					let g = p.grid.borrow();
-					let t = &g.tiles[id];
-					(t.q, t.r)
-				};
-				Some(coords(&p.grid, vm, q, r))
-			},
+			|p: &mut PathData, vm: &SQVM| -> Result<Option<SqStrongRef>, String> { p.coords_at(vm, p.cursor, path_member!("getCurrent")) },
 		)
 		.method("pop", |p: &mut PathData| {
 			if p.cursor < p.tiles.len() {
@@ -1298,38 +1309,42 @@ fn build_world_navigation_path_class(vm: &mut SQVM) -> SqClass<PathData> {
 		})
 		// getNext and getNextNext are one function in the original: the second waypoint
 		// if there are two or more, else the current one.
-		.method("getNext", |p: &mut PathData, vm: &SQVM| -> Option<SqStrongRef> {
+		.method("getNext", |p: &mut PathData, vm: &SQVM| -> Result<Option<SqStrongRef>, String> {
 			let at = if p.tiles.len().saturating_sub(p.cursor) > 1 { p.cursor + 1 } else { p.cursor };
-			p.coords_at(vm, at)
+			p.coords_at(vm, at, path_member!("getNext"))
 		})
-		.method("getNextNext", |p: &mut PathData, vm: &SQVM| -> Option<SqStrongRef> {
+		.method("getNextNext", |p: &mut PathData, vm: &SQVM| -> Result<Option<SqStrongRef>, String> {
 			let at = if p.tiles.len().saturating_sub(p.cursor) > 1 { p.cursor + 1 } else { p.cursor };
-			p.coords_at(vm, at)
+			p.coords_at(vm, at, path_member!("getNextNext"))
 		})
-		.method("getLast", |p: &mut PathData, vm: &SQVM| -> Option<SqStrongRef> {
+		.method("getLast", |p: &mut PathData, vm: &SQVM| -> Result<Option<SqStrongRef>, String> {
 			if p.cursor >= p.tiles.len() {
-				return None;
+				p.check(&p.grid.borrow(), path_member!("getLast"))?;
+				return Ok(None);
 			}
-			p.coords_at(vm, p.tiles.len() - 1)
+			p.coords_at(vm, p.tiles.len() - 1, path_member!("getLast"))
 		})
-		.method("pushFront", |p: &mut PathData, coords: TileCoords| {
-			if let Some(id) = p.tile_of(coords) {
+		.method("pushFront", |p: &mut PathData, coords: TileCoords| -> Result<(), String> {
+			if let Some(id) = p.tile_of(coords, path_member!("pushFront"))? {
 				p.tiles.insert(p.cursor, id);
 			}
+			Ok(())
 		})
-		.method("pushBack", |p: &mut PathData, coords: TileCoords| {
-			if let Some(id) = p.tile_of(coords) {
+		.method("pushBack", |p: &mut PathData, coords: TileCoords| -> Result<(), String> {
+			if let Some(id) = p.tile_of(coords, path_member!("pushBack"))? {
 				p.tiles.push(id);
 			}
+			Ok(())
 		})
 		// isAtWaypoint(pos): within 4 px of the current waypoint's tile centre (an empty
 		// path counts as arrived). From the original's disassembly.
 		.method("isAtWaypoint", |p: &mut PathData, Position(x, y): Position| -> Result<bool, String> {
-			let Some(&id) = p.tiles.get(p.cursor) else {
-				return Ok(true);
-			};
 			let (q, r) = {
 				let g = p.grid.borrow();
+				p.check(&g, path_member!("isAtWaypoint"))?;
+				let Some(&id) = p.tiles.get(p.cursor) else {
+					return Ok(true);
+				};
 				(g.tiles[id].q, g.tiles[id].r)
 			};
 			let centre = world_layout::tile_pos(q, r + q / 2);
