@@ -61,6 +61,7 @@ No mod can rely on the original's behaviour in these cases.
 | --- | --- | --- | --- |
 | Loose files in the install folder | Read after the archives: a `scripts/` folder there runs at start | Never read: loose files come only from `data/`. `IO.enumerateFiles("data/")` still lists the data folder | Only mods that put files in the install folder (none known) |
 | Fullscreen | Exclusive: switches the monitor's mode | A borderless window over the monitor on Windows and macOS (and on Wayland); exclusive only on Linux under X11. A smaller mode is scaled to fit | No: scripts see the same video mode |
+| Bugs in the game's own scripts | As shipped | Fixed as the scripts load, before any mod's code runs (see the list below); `fixes.vanilla = false` in the settings turns the fixes off, `fixes.vanilla_off = <id>, <id>` some of them | Mods changing these functions see them fixed; a mod relying on a bug sees it gone |
 | The mouse cursor | Drawn into the game's frames | The same picture, shown as the system's cursor, so it never lags behind a slow frame. `ui.software_cursor = true` brings back the drawn one | No |
 | Settings | `config.cfg` in the original's folder | `settings.cfg` in bb's own folder; the original's file is never read or written | No |
 | Integers | 32-bit: `2147483647 + 1` wraps to a negative number | 64-bit | Only by going past 32 bits, or `>>>` on a negative number |
@@ -87,6 +88,26 @@ No mod can rely on the original's behaviour in these cases.
 | Decoded sounds | Decoded again every time they play | Up to 32 MB of decoded sound is kept | No |
 | `log.html` | In `Documents/Battle Brothers`, overwritten at each start | In bb's own folder; earlier sessions are kept zipped | No |
 | Paths in `log.html` | Written in full, with the Windows user name (`C:\Users\<name>\Documents\...`) | The user's home folder is written as `%USERPROFILE%` (Windows) or `~` (macOS, Linux), and a Documents folder moved off it (another drive) as `%DOCUMENTS%`, so a log can be shared without the user's name. The name elsewhere in a line is left as it is, and so is `cef.log` (the browser's own log, which shows no such paths) | No |
+
+#### Bugs in the game's scripts that bb fixes
+
+Each fix changes one function's compiled code as its script loads (a transpiler, see
+[modding.md](modding.md#transpiler-hooks-changing-a-functions-code-modtranspile-040)).
+When a game update has already fixed the function, or the update (or a mod's own copy
+of the script) changed it so the fix no longer recognises it, the fix leaves it alone and
+says so in the log as a warning; it never stops the game.
+
+| Id | Function | The bug | Fixed |
+| --- | --- | --- | --- |
+| `blood_decal_arguments` | `actor.spawnBloodDecals` | Calls `spawnDetail(decal, Math.rand(0, 1) == 0, false, 0)`, its arguments rotated: blood decals are never mirrored, and their flags are garbage, so clearing a tile may or may not take them | `spawnDetail(decal, 0, Math.rand(0, 1) == 0, false)` |
+| `ai_armor_priority` | `behavior.queryTargetValue` | The armour term of the AI's target value is `Math.abs` of a fraction, which is 0: the AI's preference for poorly armoured targets barely acts | `Math.absf` |
+| `thresh_ally_penalty` | `ai_attack_thresh.getBestTarget` | The penalty for an ally in a thresh's arc is `Math.max(0, …)` of at most 0.9: always 0, so the AI threshes its own side | `Math.maxf` |
+| `relation_fraction` | `faction.addPlayerRelationEx` | `Math.minf(100.0, Math.max(0.0, …))` drops the relation's decayed fraction on every change: up to a point lost each time | `Math.maxf` |
+| `moral_reputation_fraction` | `asset_manager.addMoralReputation` | The same shape for moral reputation (vanilla's own changes are whole numbers, a mod's may not be) | `Math.maxf` |
+| `stocks_fraction_on_load` | `asset_manager.onDeserialize` | Ammo, armour parts and medicine are saved as floats and truncated on load: a fraction lost per load | `Math.maxf` |
+| `town_seeds_whole` | `settlement.onSerialize` | A town's shop and roster seeds are written through an f32: after about 4.6 hours of real time they lose their low bits, and a reloaded town rolls a different shop and roster | Made integers before they're written |
+
+The saves stay the original's format, so they load in the original too.
 
 ## Performance
 

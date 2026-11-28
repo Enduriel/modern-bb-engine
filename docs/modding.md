@@ -622,6 +622,25 @@ which release did. `rN` is a register, `lit` a literal's index, `→` a jump.
 | `GetBase` (59) | rA | | | | rA = the function's base class |
 | `Close` (60) | | first r | | | Closes outer values from that register |
 
+## The engine fixes bugs in the game's scripts (0.4.0)
+
+The modern engine fixes some bugs in the game's own scripts as they load, with
+transpilers of its own registered before any mod's code runs (the list, and the setting
+that turns them off: [differences.md](differences.md#bugs-in-the-games-scripts-that-bb-fixes)).
+So:
+
+- A mod's transpiler for one of these functions runs after the fix and sees the fixed
+  code (`Math.maxf` where vanilla has `Math.max`, for example). Match what the function
+  does, not one call's exact name, or check `_code.has(…)` and handle both.
+- A hook that wraps one of these functions (Modern Hooks, mod_hooks) wraps the fixed
+  function, as it would any other.
+- A fix checks the call it changes and what goes into it (the object it is called on,
+  its arguments), not just that the function has such a call. One that doesn't recognise
+  the function (a game update or a mod's own copy of the script changed it) leaves it
+  alone and logs a warning; it never fails a mod's code.
+- On the original game nothing is fixed, so a mod that works around one of these bugs
+  should keep working around it there.
+
 ## Natives check their arguments' types (0.4.0)
 
 The original game checks only how many arguments a native gets. A wrong type passes
