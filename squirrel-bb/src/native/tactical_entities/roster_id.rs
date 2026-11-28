@@ -6,18 +6,24 @@
 //! `getRoster("bar")` are one roster). We raise an error instead, so a mod relying on
 //! it learns its id is wrong (an intentional divergence).
 
-use squirrel::{Retained, SQVM, SqObjectType, SqRef};
+use squirrel::{FromArg, SQVM, SqObjectType, SqRef, SqStrongRef};
 
-/// The id a roster native was passed: an integer, or a float read as one (truncated,
-/// as Sqrat's integer read does). Anything else is an error naming `native`.
-pub(super) fn roster_id(vm: &SQVM, native: &str, id: &Retained) -> Result<i64, String> {
-	match id.0.get_value::<SqRef>(vm) {
-		Some(SqRef::Integer(n)) => Ok(n),
-		Some(SqRef::Float(f)) => Ok(f as i64),
-		other => Err(format!(
-			"{native}: the roster id must be an integer (got {}); a mod can make one from a name with ::toHash(\"MyModRoster\")",
-			type_name(other.as_ref())
-		)),
+/// A roster id parameter: an integer, or a float read as one (truncated, as Sqrat's
+/// integer read does). Anything else is an error that says how to make an id from a name
+/// (so the mask is `.`: the check is this type's, with that message).
+pub(crate) struct RosterId(pub i64);
+
+impl FromArg for RosterId {
+	const MASK: &'static str = ".";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		match value.get_value::<SqRef>(vm) {
+			Some(SqRef::Integer(n)) => Ok(RosterId(n)),
+			Some(SqRef::Float(f)) => Ok(RosterId(f as i64)),
+			other => Err(format!(
+				"the roster id must be an integer (got {}); a mod can make one from a name with ::toHash(\"MyModRoster\")",
+				type_name(other.as_ref())
+			)),
+		}
 	}
 }
 

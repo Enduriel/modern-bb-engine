@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Number, SQVM, SqArray, SqClass, SqStrongRef};
+use squirrel::{ClassBuilder, Number, SQVM, SqArray, SqClass, SqStrongRef, Truncating};
 
 use crate::native::tactical_grid::{self, Grid, zone::{self, FactionSet}};
 
@@ -136,6 +136,17 @@ macro_rules! int_field {
 	};
 }
 
+/// An integer field the scripts also write floats to, taken truncated.
+macro_rules! truncating_int_field {
+	($b:expr, $name:literal, $field:ident) => {
+		$b.property(
+			$name,
+			|s: &SettingsHandle| s.with(|d| Truncating(d.$field as i64)),
+			|s: &mut SettingsHandle, v: Truncating| s.with_mut(|d| d.$field = v.0 as i32),
+		)
+	};
+}
+
 macro_rules! bool_field {
 	($b:expr, $name:literal, $field:ident) => {
 		$b.property(
@@ -156,7 +167,8 @@ pub(super) fn build_class(vm: &mut SQVM, grid: Grid) -> SqClass<SettingsHandle> 
 	b = int_field!(b, "HiddenCost", hidden_cost);
 	b = int_field!(b, "AvoidCost", avoid_cost);
 	b = int_field!(b, "AvoidMaxDistance", avoid_max_distance);
-	b = int_field!(b, "HeatCost", heat_cost);
+	// Vanilla's AI writes `EngageHeatCost * EngageHeatCostMult`, a float for hyenas (0.5).
+	b = truncating_int_field!(b, "HeatCost", heat_cost);
 	b = int_field!(b, "Faction", faction);
 	b = int_field!(b, "IgnoreEntitiesOfFaction", ignore_faction);
 	b = b.property(

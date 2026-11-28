@@ -75,10 +75,10 @@ fn coordinates_behave_like_the_originals() {
 			local c = t.Coords;
 			c.X = 5;
 			assert(c.X == 5 && t.Coords.X == 2); // the copy changes, the tile doesn't
-			c.X = 1.7;
-			assert(c.X == 1);                    // truncated
-			c.X = "a";
-			assert(c.X == 0);                    // a non-number is 0 (the original: garbage)
+			local wrong = 0;                     // only an integer (the original truncated a
+			try { c.X = 1.7; } catch (e) { wrong++; } // float and read garbage for a non-number)
+			try { c.X = "a"; } catch (e) { wrong++; }
+			assert(wrong == 2 && c.X == 5);
 			assert(!("X" in c));
 			local slot = false;
 			try { c.Z <- 1; } catch (e) { slot = true; }
@@ -109,11 +109,11 @@ fn natives_take_only_their_vector_type() {
 		)
 		.expect("each native takes its own type");
 	let wrong = [
-		("World.uncoverFogOfWar(World.getTile(2, 3).Coords, 100.0)", "uncoverFogOfWar: expected a vector, a vec2f like createVec makes (got a vec2i"),
-		("World.getAllEntitiesAtPos(World.getTileSquare(2, 3), 100.0)", "getAllEntitiesAtPos: expected a vector, a vec2f"),
-		("World.worldToTile({ X = 10, Y = 20 })", "worldToTile: expected a vector, a vec2f"),
-		("World.getTile(createVec(2, 3))", "getTile: expected tile coordinates, a vec2i like tile.Coords (got a vec2f"),
-		("World.tileToWorld({ X = 2, Y = 3 })", "tileToWorld: expected tile coordinates, a vec2i"),
+		("World.uncoverFogOfWar(World.getTile(2, 3).Coords, 100.0)", "parameter 1: expected a vector, a vec2f like createVec makes (got a vec2i"),
+		("World.getAllEntitiesAtPos(World.getTileSquare(2, 3), 100.0)", "parameter 1: expected a vector, a vec2f"),
+		("World.worldToTile({ X = 10, Y = 20 })", "parameter 1 has an invalid type 'table' ; expected: 'instance'"),
+		("World.getTile(createVec(2, 3))", "parameter 1: expected tile coordinates, a vec2i like tile.Coords (got a vec2f"),
+		("World.tileToWorld({ X = 2, Y = 3 })", "parameter 1 has an invalid type 'table' ; expected: 'instance'"),
 	];
 	for (code, says) in wrong {
 		let err = engine.run_script(code, "wrong").expect_err(code);

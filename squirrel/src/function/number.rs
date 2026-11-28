@@ -7,20 +7,18 @@ use crate::{SQVM, SqObjectType};
 ///
 /// Squirrel is loose with numbers — scripts pass integer literals to float
 /// parameters freely (`createVec(0, -1)` alongside `createVec(0.0, -1.0)`). As an
-/// argument it reads like an `f64` parameter: any value is accepted (mask `.`) and a
-/// non-number reads as `0.0` without raising, as the original's Sqrat bindings do
-/// (see `SQVM::get_float_lenient`).
+/// argument it reads like an `f64` parameter (mask `n`); any other value is an error.
 pub struct Number(pub f64);
 
 impl SqArg for Number {
 	type Item<'a> = Number;
 
 	fn push_typemask(mask: &mut String) {
-		mask.push('.');
+		mask.push('n');
 	}
 
 	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<Number, String> {
-		Ok(Number(vm.get_float_lenient(idx)))
+		vm.strict_number(idx).map(Number)
 	}
 }
 
@@ -43,14 +41,35 @@ impl crate::SqValue for Number {
 	}
 }
 
+/// An integer argument that also takes a float, truncated toward zero: the opt-in for a
+/// native whose scripts pass it floats where it means an integer (vanilla calls
+/// `Math.rand(min, max)` and `World.getTileSquare(x, y)` with float maths). A plain `i64`
+/// parameter takes only an integer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Truncating(pub i64);
+
+impl SqArg for Truncating {
+	type Item<'a> = Truncating;
+
+	fn push_typemask(mask: &mut String) {
+		mask.push('n');
+	}
+
+	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<Truncating, String> {
+		match vm.get_type(idx) {
+			SqObjectType::Float => vm.strict_number(idx).map(|f| Truncating(f as i64)),
+			_ => vm.strict_int(idx).map(Truncating),
+		}
+	}
+}
+
 /// A number argument/return that *preserves* whether it was an integer or a float.
 ///
 /// Unlike [`Number`] (which always yields `f64`), `DynNumber` remembers the kind,
 /// so a function like `Math.abs` can return an integer for an integer input and a
 /// float for a float input — matching how Squirrel scripts expect numeric type to
-/// flow through. As an argument it accepts any value (mask `.`): a non-number reads
-/// as `Int(0)` without raising, as the original's Sqrat bindings do (see
-/// `SQVM::get_int_lenient`); as a return it pushes the matching type. Use [`as_i64`](Self::as_i64) / [`as_f64`](Self::as_f64)
+/// flow through. As an argument it takes an integer or a float (mask `n`); as a return
+/// it pushes the matching type. Use [`as_i64`](Self::as_i64) / [`as_f64`](Self::as_f64)
 /// to coerce when a fixed type is needed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DynNumber {
@@ -80,14 +99,14 @@ impl SqArg for DynNumber {
 	type Item<'a> = DynNumber;
 
 	fn push_typemask(mask: &mut String) {
-		mask.push('.');
+		mask.push('n');
 	}
 
 	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<DynNumber, String> {
-		Ok(match vm.get_type(idx) {
-			SqObjectType::Float => DynNumber::Float(vm.get_float_lenient(idx)),
-			_ => DynNumber::Int(vm.get_int_lenient(idx)),
-		})
+		match vm.get_type(idx) {
+			SqObjectType::Float => vm.strict_number(idx).map(DynNumber::Float),
+			_ => vm.strict_int(idx).map(DynNumber::Int),
+		}
 	}
 }
 

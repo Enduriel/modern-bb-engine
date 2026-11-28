@@ -6,9 +6,9 @@
 //! instances to native engine methods. `vec2i` is the integer vector of tile
 //! coordinates: a tile's `Coords`/`SquareCoords`, `getMapSize()`, `worldToTile()`
 //! (probed 2026-11-01). Instances come from the engine; natives that take tile
-//! coordinates take only a `vec2i` (see [`tile_coords`]).
+//! coordinates take only a `vec2i` (see [`TileCoords`]).
 
-use squirrel::{ClassBuilder, Native, Number, SQVM, SqClass, SqStrongRef};
+use squirrel::{ClassBuilder, FromArg, Native, Number, SQVM, SqClass, SqStrongRef};
 
 /// A 2D float vector — the payload behind a `vec2f` instance.
 #[derive(Clone, Copy)]
@@ -34,7 +34,7 @@ pub(crate) type Vec2iClass = SqClass<Vec2i>;
 /// instance's payload as two i32s unchecked, so a `vec2f` names the tile its float bits
 /// spell and a table crashes it (probed 2026-11-01); nothing in vanilla passes either.
 /// Here anything but a `vec2i` is a script error.
-pub(crate) fn tile_coords(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(i64, i64), String> {
+fn read_tile_coords(vm: &SQVM, v: &SqStrongRef) -> Result<(i64, i64), String> {
 	if let Some(xy) = v.with_native(vm, |p: &mut Vec2i| (p.x, p.y)) {
 		return Ok(xy);
 	}
@@ -43,7 +43,17 @@ pub(crate) fn tile_coords(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(i
 	} else {
 		""
 	};
-	Err(format!("{native}: expected tile coordinates, a vec2i like tile.Coords{got}"))
+	Err(format!("expected tile coordinates, a vec2i like tile.Coords{got}"))
+}
+
+/// A tile coordinates parameter (see [`tile_coords`]): mask `x`, then a `vec2i`.
+pub(crate) struct TileCoords(pub i64, pub i64);
+
+impl FromArg for TileCoords {
+	const MASK: &'static str = "x";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		read_tile_coords(vm, &value).map(|(x, y)| TileCoords(x, y))
+	}
 }
 
 /// The position (or offset, or direction) a native was handed: a `vec2f`'s. As with
@@ -51,6 +61,10 @@ pub(crate) fn tile_coords(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(i
 /// two floats of its integers' bits; a table crashes it), and vanilla passes only
 /// `vec2f`s (`createVec`, `tile.Pos`, `getPos()`). Here anything else is a script error.
 pub(crate) fn position(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(f64, f64), String> {
+	read_position(vm, v).map_err(|error| format!("{native}: {error}"))
+}
+
+fn read_position(vm: &SQVM, v: &SqStrongRef) -> Result<(f64, f64), String> {
 	if let Some(xy) = v.with_native(vm, |p: &mut Vec2f| (p.x, p.y)) {
 		return Ok(xy);
 	}
@@ -59,7 +73,25 @@ pub(crate) fn position(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(f64,
 	} else {
 		""
 	};
-	Err(format!("{native}: expected a vector, a vec2f like createVec makes{got}"))
+	Err(format!("expected a vector, a vec2f like createVec makes{got}"))
+}
+
+/// A position (or offset, or direction) parameter (see [`position`]): mask `x`, then a
+/// `vec2f`.
+pub(crate) struct Position(pub f64, pub f64);
+
+impl Position {
+	/// In f32, as most of the engine keeps positions.
+	pub(crate) fn f32(&self) -> (f32, f32) {
+		(self.0 as f32, self.1 as f32)
+	}
+}
+
+impl FromArg for Position {
+	const MASK: &'static str = "x";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		read_position(vm, &value).map(|(x, y)| Position(x, y))
+	}
 }
 
 /// [`position`] in f32, as most of the engine keeps positions.
@@ -74,8 +106,8 @@ pub(crate) fn install(vm: &mut SQVM) -> (VecClass, Vec2iClass) {
 		.property("Y", |v| v.y, |v, y| v.y = y)
 		.build(vm);
 
-	// Tile coordinates; no script constructs one directly. Written values truncate to
-	// integers, as the original's (`c.X = 1.7` stores 1).
+	// Tile coordinates; no script constructs one directly. Its fields take integers (the
+	// original truncated a float: `c.X = 1.7` stored 1).
 	let vec2i = ClassBuilder::<Vec2i>::new("vec2i")
 		.property("X", |v| v.x, |v, x| v.x = x)
 		.property("Y", |v| v.y, |v, y| v.y = y)

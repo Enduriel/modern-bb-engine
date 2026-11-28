@@ -137,67 +137,53 @@ fn register_derives_paramscheck_schema() {
 }
 
 #[test]
-fn numeric_args_coerce_between_int_and_float() {
+fn numeric_args_are_strict_but_floats_take_integers() {
 	let mut vm = SQVM::new(1024);
 
-	// An `i64` parameter accepts a float and truncates it; an `f64` parameter accepts
-	// an integer and widens it — mirroring `sq_getinteger`/`sq_getfloat` and the way
-	// BB passes floats to integer natives (e.g. `getTileSquare` with a float coord).
-	vm.register("takes_int", |i: i64| i);
-	vm.register("takes_float", |f: f64| f);
-
-	vm.execute_squirrel_script(
-		r#"
-		assert(takes_int(3) == 3);
-		assert(takes_int(3.9) == 3);   // float argument truncated to int
-		assert(takes_float(5) == 5.0); // int argument widened to float
-		assert(takes_float(5.5) == 5.5);
-		"#,
-	)
-	.expect("numeric coercion should succeed");
-
-}
-
-#[test]
-fn non_numeric_args_read_as_zero_like_sqrat() {
-	let mut vm = SQVM::new(1024);
-
-	// The original's Sqrat `Var<int>`/`Var<float>` ignore `sq_getinteger`'s failure:
-	// a null, bool, string, table or array argument never raises, the native runs
-	// with an uninitialised value. Ours reads it as a deterministic 0 / 0.0
-	// (vanilla's loot tooltip calls `Tactical.getEntityByID(null)`).
+	// An `i64` takes only an integer; an `f64`, `Number` or `DynNumber` takes an integer
+	// or a float (widening loses nothing); `Truncating` is the opt-in integer that also
+	// takes a float, truncated. Anything else is the VM's parameter-check error.
 	vm.register("takes_int", |i: i64| i);
 	vm.register("takes_float", |f: f64| f);
 	vm.register("takes_number", |n: super::Number| n.0);
 	vm.register("takes_dyn", |n: super::DynNumber| n);
+	vm.register("takes_truncating", |n: super::Truncating| n.0);
 	vm.register("takes_opt", |n: Option<i64>| n.map_or(-1, |n| n));
 
 	vm.execute_squirrel_script(
 		r#"
-		foreach (v in [null, true, false, "5", {}, [1], @() 1])
-		{
-			assert(takes_int(v) == 0 && typeof takes_int(v) == "integer");
-			assert(takes_float(v) == 0.0 && typeof takes_float(v) == "float");
-			assert(takes_number(v) == 0.0);
-			assert(takes_dyn(v) == 0 && typeof takes_dyn(v) == "integer");
-		}
-		// numbers keep their kind and value
-		assert(takes_dyn(2.5) == 2.5);
-		assert(takes_dyn(-7) == -7);
+		assert(takes_int(3) == 3);
+		assert(takes_float(5) == 5.0 && typeof takes_float(5) == "float");
+		assert(takes_float(5.5) == 5.5);
 		assert(takes_number(3) == 3.0);
-		// an explicitly optional parameter still sees null as absent
+		assert(takes_dyn(2.5) == 2.5);
+		assert(takes_dyn(-7) == -7 && typeof takes_dyn(-7) == "integer");
+		assert(takes_truncating(3.9) == 3);
+		assert(takes_truncating(-3.9) == -3);
+		assert(takes_truncating(4) == 4);
 		assert(takes_opt(null) == -1);
-		assert(takes_opt(4.9) == 4);
-		assert(takes_opt("x") == 0);
+		assert(takes_opt(4) == 4);
+
+		function err(f) { try { f(); } catch (e) { return e; } return null; }
+		assert(err(@() takes_int(3.9)) == "parameter 1 has an invalid type 'float' ; expected: 'integer'");
+		assert(err(@() takes_opt(4.9)) == "parameter 1 has an invalid type 'float' ; expected: 'null|integer'");
+		foreach (v in [null, true, "5", {}, [1], @() 1])
+		{
+			assert(err(@() takes_int(v)) != null);
+			assert(err(@() takes_float(v)) != null);
+			assert(err(@() takes_number(v)) != null);
+			assert(err(@() takes_dyn(v)) != null);
+			assert(err(@() takes_truncating(v)) != null);
+		}
 		"#,
 	)
-	.expect("non-numeric arguments should read as zero");
+	.expect("numeric parameters should be checked");
 
-	// Arity is still enforced by the type mask's length, as in the original.
+	// Arity is enforced by the type mask's length.
 	vm.execute_squirrel_script(r#"takes_int();"#)
-		.expect_err("a missing argument should still be rejected");
+		.expect_err("a missing argument should be rejected");
 	vm.execute_squirrel_script(r#"takes_int(1, 2);"#)
-		.expect_err("an extra argument should still be rejected");
+		.expect_err("an extra argument should be rejected");
 }
 
 #[test]
@@ -222,10 +208,12 @@ fn register_variadic_collects_trailing_args() {
 		.expect_err("below minimum arity should be rejected");
 	vm.execute_squirrel_script(r#"sum(42);"#)
 		.expect_err("wrong fixed-param type should be rejected");
-	// A variadic element converts like a fixed parameter: a non-number integer
-	// element reads as 0, as the original's Sqrat bindings do.
-	vm.execute_squirrel_script(r#"assert(sum("nums", 1, "x", null, 2.5) == 3);"#)
-		.expect("non-numeric trailing args should read as zero");
+	// A variadic element is checked like a fixed parameter (the type mask covers only the
+	// fixed ones, so the read itself refuses).
+	for bad in [r#"sum("nums", 1, "x")"#, r#"sum("nums", null)"#, r#"sum("nums", 2.5)"#] {
+		let error = vm.execute_squirrel_script(bad).expect_err("a wrong trailing arg should be rejected");
+		assert!(error.contains("expected: 'integer'"), "{error}");
+	}
 }
 
 #[test]
@@ -575,4 +563,39 @@ fn write_closure_round_trips_with_source_names_and_lines() {
 		native.write_closure(&vm).is_err(),
 		"a native closure cannot be serialized"
 	);
+}
+
+#[test]
+fn a_parameter_type_from_outside_the_crate() {
+	use crate::{FromArg, SqObjectType, SqStrongRef};
+
+	// A table or an instance of `Wrapper`, as a crate built on this one would define it.
+	struct TableOrWrapper(&'static str);
+	impl FromArg for TableOrWrapper {
+		const MASK: &'static str = "t|x";
+		fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+			if value.kind() == SqObjectType::Table {
+				return Ok(TableOrWrapper("table"));
+			}
+			let wrapper = SqTable::root(vm).get::<SqStrongRef>("Wrapper").ok_or("no Wrapper")?;
+			if value.is_instance_of(vm, &wrapper) { Ok(TableOrWrapper("wrapper")) } else { Err("not a Wrapper".to_string()) }
+		}
+	}
+
+	let mut vm = SQVM::new(1024);
+	vm.register("kind", |v: TableOrWrapper| v.0);
+	vm.execute_squirrel_script(
+		r#"
+		class Wrapper {}
+		class Derived extends Wrapper {}
+		class Other {}
+		assert(kind({}) == "table");
+		assert(kind(Wrapper()) == "wrapper");
+		assert(kind(Derived()) == "wrapper");
+		function err(f) { try { f(); } catch (e) { return e; } return null; }
+		assert(err(@() kind(Other())) == "parameter 1: not a Wrapper");
+		assert(err(@() kind(5)) == "parameter 1 has an invalid type 'integer' ; expected: 'table|instance'");
+		"#,
+	)
+	.expect("the mask and the conversion both apply");
 }

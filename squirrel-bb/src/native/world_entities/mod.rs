@@ -26,11 +26,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, IdentityMap, Number, Retained, SQVM, SqArray, SqBytes, SqClass, SqStrongRef, SqTable};
+use squirrel::{ClassBuilder, IdentityMap, Number, SQVM, SqArray, SqBytes, SqClass, SqStrongRef, SqTable};
 
 use super::inject::{Natives, inject_natives};
 use super::overload::{make_dispatcher, overload_key, single_overload};
-use super::vec::VecClass;
+use super::vec::{Position, TileCoords, VecClass};
 use super::world_grid::GridAccess;
 use super::world_layout;
 use super::world_query::{self, QueryEntity};
@@ -516,19 +516,6 @@ fn vec_xy(vm: &SQVM, v: &SqStrongRef, native: &str) -> Result<(f64, f64), String
 	crate::native::vec::position(vm, v, native)
 }
 
-/// The axial tile under a world pixel position (`World.worldToTile`).
-fn tile_under(vm: &SQVM, pos: &SqStrongRef) -> Result<(i64, i64), String> {
-	let world = SqTable::root(vm)
-		.get::<SqStrongRef>("World")
-		.ok_or("World table missing")?;
-	let coords = world
-		.call_method_ret::<SqStrongRef, _>(vm, "worldToTile", (pos.clone(),))?
-		.ok_or("worldToTile returned null")?;
-	let q = coords.get_member::<i64>(vm, "X").ok_or("worldToTile: no X")?;
-	let r = coords.get_member::<i64>(vm, "Y").ok_or("worldToTile: no Y")?;
-	Ok((q, r))
-}
-
 /// A script array of the entities at `hits` (indices into `refs`).
 /// The hits of a spatial query (indices into `records`) as a script array.
 fn entity_array(vm: &SQVM, records: &[EntityRecord], hits: Vec<usize>) -> SqStrongRef {
@@ -815,9 +802,9 @@ impl WorldEntities {
 		// setPos(vec): move to a world pixel position; the entity's tile follows.
 		let set_pos = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<(), String> {
+			vm.make_closure(move |vm: &SQVM, Position(x, y): Position| -> Result<(), String> {
 				let world = world_access(&m, "setPos")?;
-				let xy = vec_xy(vm, &pos.0, "setPos")?;
+				let xy = (x, y);
 				let (q, r) = world.grid.world_to_tile(xy.0, xy.1);
 				if let Some(rec) = m.borrow_mut().record_mut(vm.this_identity()) {
 					draw_key::set_pos(rec, xy, (q, r));
@@ -1053,8 +1040,7 @@ impl WorldEntities {
 			let spawn_2 = {
 				let m = self.machine.clone();
 				vm.make_closure(
-					move |vm: &SQVM, path: &str, coords: Retained| -> Result<SqStrongRef, String> {
-						let (q, r) = super::vec::tile_coords(vm, &coords.0, name)?;
+					move |vm: &SQVM, path: &str, TileCoords(q, r): TileCoords| -> Result<SqStrongRef, String> {
 						spawn(&m, vm, path, q, r, occupy)
 					},
 				)
@@ -1076,18 +1062,17 @@ impl WorldEntities {
 		// World spatial queries and id lookup over the live entities.
 		let all_at_pos = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained, radius: Number| -> Result<SqStrongRef, String> {
-				let center = vec_xy(vm, &pos.0, "getAllEntitiesAtPos")?;
+			vm.make_closure(move |vm: &SQVM, Position(x, y): Position, radius: Number| -> SqStrongRef {
 				let machine = m.borrow();
-				Ok(entity_array(vm, &machine.entities, world_query::all_at_pos(center, radius.0, &machine.entities)))
+				entity_array(vm, &machine.entities, world_query::all_at_pos((x, y), radius.0, &machine.entities))
 			})
 		};
 		let all_and_one_location_at_pos = {
 			let m = self.machine.clone();
 			vm.make_closure(
-				move |vm: &SQVM, pos: Retained, radius: Number| -> Result<SqStrongRef, String> {
-					let center = vec_xy(vm, &pos.0, "getAllEntitiesAndOneLocationAtPos")?;
-					let tile = tile_under(vm, &pos.0)?;
+				move |vm: &SQVM, Position(x, y): Position, radius: Number| -> Result<SqStrongRef, String> {
+					let center = (x, y);
+					let tile = world_access(&m, "getAllEntitiesAndOneLocationAtPos")?.grid.world_to_tile(x, y);
 					let machine = m.borrow();
 					let hits = world_query::all_and_one_location_at_pos(center, radius.0, tile, &machine.entities);
 					Ok(entity_array(vm, &machine.entities, hits))
@@ -1096,11 +1081,10 @@ impl WorldEntities {
 		};
 		let all_visible_at_pos = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained, radius: Number| -> Result<SqStrongRef, String> {
-				let center = vec_xy(vm, &pos.0, "getAllEntitiesVisibleAtPos")?;
+			vm.make_closure(move |vm: &SQVM, Position(x, y): Position, radius: Number| -> SqStrongRef {
 				let machine = m.borrow();
-				let hits = world_query::all_visible_at_pos(center, radius.0, &machine.entities);
-				Ok(entity_array(vm, &machine.entities, hits))
+				let hits = world_query::all_visible_at_pos((x, y), radius.0, &machine.entities);
+				entity_array(vm, &machine.entities, hits)
 			})
 		};
 		// getPlayerEntity(): the first entity by id in the player's faction (from the
@@ -1119,15 +1103,16 @@ impl WorldEntities {
 		};
 		let get_entity_at_tile = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, coords: Retained| -> Result<Option<SqStrongRef>, String> {
-				let (q, r) = super::vec::tile_coords(vm, &coords.0, "getEntityAtTile")?;
+			vm.make_closure(move |TileCoords(q, r): TileCoords| -> Option<SqStrongRef> {
 				let machine = m.borrow();
-				Ok(world_query::entity_at_tile((q, r), &machine.entities).and_then(|i| machine.entities[i].entity.clone()))
+				world_query::entity_at_tile((q, r), &machine.entities).and_then(|i| machine.entities[i].entity.clone())
 			})
 		};
 		let get_entity_by_id = {
 			let m = self.machine.clone();
-			vm.make_closure(move |id: i64| -> Option<SqStrongRef> {
+			// Vanilla's found-loot tooltip asks for the entity of a null id: none.
+			vm.make_closure(move |id: Option<i64>| -> Option<SqStrongRef> {
+				let id = id?;
 				let machine = m.borrow();
 				let rec = &machine.entities[*machine.by_id.get(&id)?];
 				rec.alive.then(|| rec.entity.clone()).flatten()
@@ -1140,7 +1125,7 @@ impl WorldEntities {
 		// no point near the company ever matched (probed 2026-10-14: 2 x 11,817 points
 		// around it, at campaign start and 1.5 s later). Nothing in the game or the
 		// installed mods calls it. Always null here.
-		slots.push((overload_key("getEntityAtPos", 1), vm.make_closure(|_pos: Retained| -> Option<SqStrongRef> { None })));
+		slots.push((overload_key("getEntityAtPos", 1), vm.make_closure(|_pos: Position| -> Option<SqStrongRef> { None })));
 		slots.push((
 			overload_key("getEntityAtPos", 2),
 			vm.make_closure(|_x: Number, _y: Number| -> Option<SqStrongRef> { None }),

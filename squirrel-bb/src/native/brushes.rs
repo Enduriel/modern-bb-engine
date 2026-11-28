@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use bb_assets::SpriteRegistry;
-use squirrel::{Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{SQVM, SqStrongRef, SqTable};
 
 use crate::native::prng::Prng;
 
@@ -184,10 +184,7 @@ impl Sprites {
 pub(crate) fn install(vm: &mut SQVM, crt: Prng) -> Sprites {
 	let sprites = Sprites(Rc::new(State { crt, ..State::default() }));
 	let lookup = sprites.clone();
-	vm.register("doesBrushExist", move |vm: &SQVM, name: Retained| {
-		let name = name.0.get_value::<String>(vm);
-		name.is_some_and(|name| lookup.with(|r| r.contains(&name)))
-	});
+	vm.register("doesBrushExist", move |name: &str| lookup.with(|r| r.contains(name)));
 	sprites
 }
 

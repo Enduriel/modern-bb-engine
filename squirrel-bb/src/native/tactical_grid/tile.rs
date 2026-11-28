@@ -1,11 +1,10 @@
 //! The `TacticalTile` script class: one battle tile's fields and methods.
 
-use squirrel::{
-	ClassBuilder, Native, Number, Retained, SQVM, SqArray, SqClass, SqStrongRef, SqTable, StackArgs, This, Variadic,
-};
+use squirrel::{ClassBuilder, FromArg, Native, SQVM, SqArray, SqClass, SqObjectType, SqStrongRef, SqTable, StackArgs, This};
 
 use super::{Grid, TacticalTileData, detail, hex_distance, hex_distance_to, picking, tile_handle, vec};
-use crate::native::overload::{Overload, overload_key};
+use crate::native::overload::{Overload, overload_key, with_dispatcher};
+use crate::native::vec::Position;
 use crate::native::sprite_class::SpriteState;
 use crate::native::world_query;
 
@@ -113,29 +112,18 @@ macro_rules! ro {
 	};
 }
 
-/// `setColor(r, g, b)` with 0–1 channels, or `setColor("#rrggbb")`: the tile's tint
-/// (`0x4da490`, `0x4da500`).
-fn set_color(t: &mut TileHandle, vm: &SQVM, Variadic(args): Variadic<Retained>) {
-	let number = |i: usize| args.get(i).and_then(|a| a.0.get_value::<Number>(vm)).map(|n| n.0 as f32);
-	let color = match (number(0), number(1), number(2)) {
-		(Some(r), Some(g), Some(b)) => {
-			let byte = |v: f32| ((v * 255.0) as i32 as u32) & 0xff;
-			Some(0xff00_0000 | byte(r) << 16 | byte(g) << 8 | byte(b))
-		}
-		_ => {
-			let text = args.first().and_then(|a| a.0.get_value::<String>(vm));
-			text.and_then(|s| crate::native::color::parse_color(&s))
-		}
-	};
-	if let Some(color) = color {
-		t.with_mut(|d| d.color = color);
-	}
+/// `setColor(r, g, b)` with 0–1 channels (`0x4da490`): the tile's tint.
+fn set_color_rgb(t: &mut TileHandle, r: f64, g: f64, b: f64) {
+	let byte = |v: f64| (((v as f32) * 255.0) as i32 as u32) & 0xff;
+	t.with_mut(|d| d.color = 0xff00_0000 | byte(r) << 16 | byte(g) << 8 | byte(b));
 }
 
-/// `clear()`: every detail; `clear(flags)`: those carrying any of `flags`.
-fn clear(t: &mut TileHandle, vm: &SQVM, Variadic(args): Variadic<Retained>) {
-	let flags = args.first().and_then(|a| a.0.get_value::<Number>(vm)).map(|n| n.0 as i64);
-	clear_tile(t, vm, flags);
+/// `setColor("#rrggbb")` (`0x4da500`): the tile's tint; an unreadable colour changes
+/// nothing.
+fn set_color_text(t: &mut TileHandle, text: &str) {
+	if let Some(color) = crate::native::color::parse_color(text) {
+		t.with_mut(|d| d.color = color);
+	}
 }
 
 /// Clear tile `t` of what carries any of `flags` (everything for `None`): its details,
@@ -151,23 +139,46 @@ pub(super) fn clear_tile(t: &TileHandle, vm: &SQVM, flags: Option<i64>) {
 	}
 }
 
-/// `spawnDetail(brush [, flags [, mirrored [, fadeIn [, offset]]]])`: see `detail`.
-fn spawn_detail(t: &mut TileHandle, vm: &SQVM, Variadic(args): Variadic<Retained>) -> Result<Option<SqStrongRef>, String> {
-	let offset = args.get(4).map_or(Ok((0.0, 0.0)), |a| crate::native::vec::position_f32(vm, &a.0, "spawnDetail"))?;
-	Ok(spawn_detail_at(t, vm, &args, offset))
+/// The flags of the 4-argument `spawnDetail`: an integer, or a bool, which reads as no
+/// flags. Vanilla's `actor.spawnBloodDecals` calls `spawnDetail(decal, rand(0, 1) == 0,
+/// false, 0)`, a bool where the flags go (the original reads garbage there).
+struct DetailFlags(i64);
+
+impl FromArg for DetailFlags {
+	const MASK: &'static str = "i|b";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		let flags = if value.kind() == SqObjectType::Integer { value.get_value::<i64>(vm).unwrap_or(0) } else { 0 };
+		Ok(DetailFlags(flags))
+	}
 }
 
-fn spawn_detail_at(t: &mut TileHandle, vm: &SQVM, args: &[Retained], offset: (f32, f32)) -> Option<SqStrongRef> {
-	let brush = args.first()?.0.get_value::<String>(vm)?;
-	let number = |i: usize| args.get(i).and_then(|a| a.0.get_value::<Number>(vm)).map(|n| n.0);
-	let flag = |i: usize| args.get(i).and_then(|a| a.0.get_value::<bool>(vm));
-	let spawn = detail::Spawn {
-		brush,
-		flags: number(1).map_or(0, |n| n as i64),
-		mirrored: if args.len() >= 3 { Some(flag(2).unwrap_or(false)) } else { None },
-		fade_in: flag(3).unwrap_or(false),
-		offset,
-	};
+/// The fade-in of the 4-argument `spawnDetail`: a bool, or an integer by whether it isn't
+/// 0 (the same `spawnBloodDecals` call passes `0`).
+struct FadeIn(bool);
+
+impl FromArg for FadeIn {
+	const MASK: &'static str = "b|i";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		let on = match value.kind() {
+			SqObjectType::Bool => value.get_value::<bool>(vm).unwrap_or(false),
+			_ => value.get_value::<i64>(vm).is_some_and(|n| n != 0),
+		};
+		Ok(FadeIn(on))
+	}
+}
+
+/// `spawnDetail(brush [, flags [, mirrored [, fadeIn [, offset]]]])`: see `detail`;
+/// `mirrored` is `None` when not given (the detail picks).
+fn spawn_detail(
+	t: &mut TileHandle,
+	vm: &SQVM,
+	brush: String,
+	flags: i64,
+	mirrored: Option<bool>,
+	fade_in: bool,
+	offset: (f32, f32),
+) -> Option<SqStrongRef> {
+	let spawn = detail::Spawn { brush, flags, mirrored, fade_in, offset };
 	let now = crate::native::sprite_color::real_time(vm);
 	let now_ms = crate::native::sprite_anim::virtual_ms(vm);
 	let (class, sprites, rng, moving) = {
@@ -263,28 +274,36 @@ pub(super) fn build_class(vm: &mut SQVM) -> SqClass<TileHandle> {
 		})
 		.method("setBrush", |t: &mut TileHandle, brush: String| t.with_mut(|d| d.brush = brush))
 		// setColor, clear and spawnDetail are Sqrat overloads (`__sqrat_ol_ <name>_<N>`
-		// leaves under a strict dispatcher, see `overload`); each leaf reads its
-		// arguments as below.
-		.method(&overload_key("setColor", 1), set_color)
-		.method(&overload_key("setColor", 3), set_color)
-		.native_method("setColor", {
-			let overload = Overload::new("setColor");
-			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
+		// leaves under a strict dispatcher, see `overload`).
+		.method(&overload_key("setColor", 1), |t: &mut TileHandle, text: &str| set_color_text(t, text))
+		.method(&overload_key("setColor", 3), set_color_rgb)
+		.method(&overload_key("clear", 0), |t: &mut TileHandle, vm: &SQVM| clear_tile(t, vm, None))
+		.method(&overload_key("clear", 1), |t: &mut TileHandle, vm: &SQVM, flags: i64| clear_tile(t, vm, Some(flags)))
+		.method(&overload_key("spawnDetail", 1), |t: &mut TileHandle, vm: &SQVM, brush: String| {
+			spawn_detail(t, vm, brush, 0, None, false, (0.0, 0.0))
 		})
-		.method(&overload_key("clear", 0), clear)
-		.method(&overload_key("clear", 1), clear)
-		.native_method("clear", {
-			let overload = Overload::new("clear");
-			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
-		});
-	for arity in 1..=5 {
-		b = b.method(&overload_key("spawnDetail", arity), spawn_detail);
+		.method(&overload_key("spawnDetail", 2), |t: &mut TileHandle, vm: &SQVM, brush: String, flags: i64| {
+			spawn_detail(t, vm, brush, flags, None, false, (0.0, 0.0))
+		})
+		.method(&overload_key("spawnDetail", 3), |t: &mut TileHandle, vm: &SQVM, brush: String, flags: i64, mirrored: bool| {
+			spawn_detail(t, vm, brush, flags, Some(mirrored), false, (0.0, 0.0))
+		})
+		.method(
+			&overload_key("spawnDetail", 4),
+			|t: &mut TileHandle, vm: &SQVM, brush: String, flags: DetailFlags, mirrored: bool, fade_in: FadeIn| {
+				spawn_detail(t, vm, brush, flags.0, Some(mirrored), fade_in.0, (0.0, 0.0))
+			},
+		)
+		.method(
+			&overload_key("spawnDetail", 5),
+			|t: &mut TileHandle, vm: &SQVM, brush: String, flags: i64, mirrored: bool, fade_in: bool, offset: Position| {
+				spawn_detail(t, vm, brush, flags, Some(mirrored), fade_in, offset.f32())
+			},
+		);
+	for name in ["setColor", "clear", "spawnDetail"] {
+		b = with_dispatcher(b, name);
 	}
 	b = b
-		.native_method("spawnDetail", {
-			let overload = Overload::new("spawnDetail");
-			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
-		})
 		.method("hasNextTile", |t: &mut TileHandle, dir: i64| -> bool { t.grid.borrow().neighbour(t.id, dir).is_some() })
 		.method("getNextTile", |t: &mut TileHandle, vm: &SQVM, dir: i64| -> Result<SqStrongRef, String> {
 			let id = t.grid.borrow().neighbour(t.id, dir).ok_or("getNextTile: no tile in that direction")?;

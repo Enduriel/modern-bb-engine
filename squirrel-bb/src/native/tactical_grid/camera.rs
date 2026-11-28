@@ -18,13 +18,15 @@
 //! from `getBestLevelForTile` as the action moves, and the battle starts with
 //! `setLevelToHighestOnMap`; both are the original's, disassembled.
 
-use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable, Variadic};
+use squirrel::{ClassBuilder, Native, SQVM, SqClass, SqStrongRef, SqTable};
 
 use super::{Grid, TacticalGridState, TileHandle};
 use crate::native::camera_callbacks::MovementCallbacks;
 use crate::native::camera_overlays::EntityOverlays;
 use super::orientation::View;
-use crate::native::overload::class_overloads;
+use crate::native::entity_arg::TacticalEntity;
+use crate::native::overload::{overload_key, with_dispatcher};
+use crate::native::vec::Position;
 use crate::native::camera_motion::{Camera, GLIDE_SPEED};
 use crate::native::screen::Screen;
 
@@ -158,34 +160,11 @@ pub(super) fn screen_to_world(camera: &CameraState, vm: &SQVM, x: f64, y: f64) -
 	(f64::from(wx), f64::from(wy))
 }
 
-/// A position from `(x, y)` numbers, or from one vector or entity (see [`pos_of`]).
-fn pos_args(vm: &SQVM, a: &[Retained]) -> Result<Option<(f64, f64)>, String> {
-	match a {
-		[x, y, ..] => {
-			let n = |v: &Retained| v.0.get_value::<Number>(vm).map(|n| n.0);
-			Ok(n(x).zip(n(y)))
-		}
-		[v] => pos_of(vm, &v.0).map(Some),
-		[] => Ok(None),
-	}
-}
-
-/// A position: a `vec2f`'s, or an entity's `getPos()` (see
-/// [`crate::native::vec::position`]).
-fn pos_of(vm: &SQVM, value: &SqStrongRef) -> Result<(f64, f64), String> {
-	if let Some(xy) = value.with_native(vm, |v: &mut crate::native::vec::Vec2f| (v.x, v.y)) {
-		return Ok(xy);
-	}
-	let v = match value.call_method_ret::<SqStrongRef, _>(vm, "getPos", ()) {
-		Ok(Some(p)) => p,
-		_ => value.clone(),
-	};
-	crate::native::vec::position(vm, &v, "Tactical camera")
-}
-
-/// [`pos_of`] the first argument, if there is one.
-fn first_pos(vm: &SQVM, a: &[Retained]) -> Result<Option<(f64, f64)>, String> {
-	a.first().map(|v| pos_of(vm, &v.0)).transpose()
+/// Where an entity is (its `getPos()`), or `None` when it has none (a `WeakTableRef`
+/// whose entity is gone): such a call does nothing, as the original's.
+fn entity_pos(vm: &SQVM, entity: &TacticalEntity) -> Option<(f64, f64)> {
+	let pos = entity.value.call_method_ret::<SqStrongRef, _>(vm, "getPos", ()).ok().flatten()?;
+	pos.with_native(vm, |v: &mut crate::native::vec::Vec2f| (v.x, v.y))
 }
 
 /// The lowest and highest camera levels: the range a battle gives its camera
@@ -289,123 +268,99 @@ pub(super) fn build_class(vm: &mut SQVM, grid: &Grid) -> SqClass<CameraHandle> {
 			best_level(&g, tile.0.id, current)
 		})
 		// Instant, it's always where it's asked to be; gliding, as the original.
-		.method("isCenteredOn", |c: &mut CameraHandle, vm: &SQVM, Variadic(a): Variadic<Retained>| -> Result<bool, String> {
-			let target = first_pos(vm, &a)?;
-			Ok(centred(&c.0.borrow().camera, target, CENTRED_ON_ENTITY))
+		.method("isCenteredOn", |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| {
+			let target = entity_pos(vm, &entity);
+			centred(&c.0.borrow().camera, target, CENTRED_ON_ENTITY)
 		})
-		.method("isCenteredOnTile", |c: &mut CameraHandle, vm: &SQVM, Variadic(a): Variadic<Retained>| {
+		.method("isCenteredOnTile", |c: &mut CameraHandle, tile: Native<TileHandle>| {
 			let g = c.0.borrow();
-			let target = a.first().and_then(|t| tile_pos_of(&g, vm, t));
+			let target = tile_pos(&g, &tile);
 			centred(&g.camera, target, CENTRED_ON_TILE)
 		})
 		.method("isMoving", |c: &mut CameraHandle| c.0.borrow().camera.glide.as_ref().is_some_and(Camera::is_moving))
-		.method("isMovingToTile", |c: &mut CameraHandle, vm: &SQVM, Variadic(a): Variadic<Retained>| {
+		.method("isMovingToTile", |c: &mut CameraHandle, tile: Native<TileHandle>| {
 			let g = c.0.borrow();
 			let Some(glide) = g.camera.glide.as_ref() else { return false };
-			a.first().and_then(|t| tile_pos_of(&g, vm, t)).is_some_and(|p| glide.target() == (p.0 as f32, p.1 as f32))
+			tile_pos(&g, &tile).is_some_and(|p| glide.target() == (p.0 as f32, p.1 as f32))
 		})
 		.method("getPos", |c: &mut CameraHandle, vm: &SQVM| super::vec(vm, c.0.borrow().camera.pos()))
-		.method("moveToTileSlowly", |c: &mut CameraHandle, vm: &SQVM, Variadic(a): Variadic<Retained>| {
-			let p = a.first().and_then(|t| tile_pos_of(&c.0.borrow(), vm, t));
+		.method("moveToTileSlowly", |c: &mut CameraHandle, tile: Native<TileHandle>| {
+			let p = tile_pos(&c.0.borrow(), &tile);
 			if let Some(p) = p {
-				glide(&mut c.0.borrow_mut().camera, p, SLOW_SPEED, radius(vm, &a));
+				glide(&mut c.0.borrow_mut().camera, p, SLOW_SPEED, 0.0);
 			}
 		})
 		// Within 3 units of `pos` on both axes (`0x4a3ce0`, the camera class's).
-		.method("isCenteredOnPos", |c: &mut CameraHandle, vm: &SQVM, pos: Retained| -> Result<bool, String> {
-			let pos = pos_of(vm, &pos.0)?;
-			Ok(centred(&c.0.borrow().camera, Some(pos), CENTRED_ON_POS))
+		.method("isCenteredOnPos", |c: &mut CameraHandle, Position(x, y): Position| {
+			centred(&c.0.borrow().camera, Some((x, y)), CENTRED_ON_POS)
 		})
 		// The pixel a world position is at.
-		.method("worldToScreen", |c: &mut CameraHandle, vm: &SQVM, pos: Retained| -> Result<Option<SqStrongRef>, String> {
-			let (x, y) = pos_of(vm, &pos.0)?;
+		.method("worldToScreen", |c: &mut CameraHandle, vm: &SQVM, Position(x, y): Position| -> Result<Option<SqStrongRef>, String> {
 			let (cx, cy) = c.0.borrow().camera.pos();
 			let zoom = c.0.borrow().camera.zoom() as f32;
 			let (px, py) = Screen::of(vm).to_screen((cx as f32, cy as f32), zoom, (x as f32, y as f32));
 			super::vec(vm, (f64::from(px), f64::from(py)))
 		})
-		// The orientation overlays (see `camera_overlays` and `orientation`).
-		.method("addEntityOverlay", |c: &mut CameraHandle, vm: &SQVM, overlay: Retained| {
+		// The orientation overlays (see `camera_overlays` and `orientation`):
+		// `addEntityOverlay({ entity, image })`.
+		.method("addEntityOverlay", |c: &mut CameraHandle, vm: &SQVM, overlay: SqTable| {
 			let sprites = c.0.borrow().sprites.clone();
 			let size = |brush: &str| super::orientation::brush_size(&sprites, brush);
-			c.0.borrow_mut().camera.overlays.add(vm, &overlay.0, size)
+			c.0.borrow_mut().camera.overlays.add(vm, &overlay, size)
 		})
-		.method("removeEntityOverlay", |c: &mut CameraHandle, vm: &SQVM, entity: Retained| {
-			c.0.borrow_mut().camera.overlays.remove(vm, &entity.0)
+		.method("removeEntityOverlay", |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| {
+			c.0.borrow_mut().camera.overlays.remove(vm, &entity.value)
 		})
 		.method("removeEntityOverlays", |c: &mut CameraHandle| c.0.borrow_mut().camera.overlays.clear())
 		.method("updateEntityOverlays", |c: &mut CameraHandle, vm: &SQVM| {
 			super::orientation::update(&c.0, vm, false);
 		})
-		.method("queryEntityOverlays", |c: &mut CameraHandle, vm: &SQVM, Variadic(_a): Variadic<Retained>| {
-			super::orientation::update(&c.0, vm, true)
-		})
+		.method("queryEntityOverlays", |c: &mut CameraHandle, vm: &SQVM| super::orientation::update(&c.0, vm, true))
 		.method("render", |c: &mut CameraHandle, vm: &SQVM| super::orientation::render(&c.0, vm));
 	// Sqrat overloads, as the original's: the arities it binds. To a position, a tile or
 	// an entity: at once, or gliding (eased; a second argument is how close is close
 	// enough).
-	b = class_overloads!(b, CameraHandle, "setPos", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		if let Some(p) = pos_args(vm, a)? {
-			jump(&mut c.0.borrow_mut().camera, p);
-		}
-		Ok::<(), String>(())
-	});
-	b = class_overloads!(b, CameraHandle, "jumpTo", [1], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		if let Some(p) = first_pos(vm, &a)? {
-			jump(&mut c.0.borrow_mut().camera, p);
-		}
-		Ok::<(), String>(())
-	});
-	b = class_overloads!(b, CameraHandle, "moveTo", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		if let Some(p) = first_pos(vm, &a)? {
-			glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius(vm, a));
-		}
-		Ok::<(), String>(())
-	});
-	b = class_overloads!(b, CameraHandle, "moveToTile", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		let p = a.first().and_then(|t| tile_pos_of(&c.0.borrow(), vm, t));
-		if let Some(p) = p {
-			glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius(vm, a));
-		}
-		Ok::<(), String>(())
-	});
-	// (vec) and (x, y) glide eased at the usual speed; (x, y, speed) at that speed, as
-	// the world camera's (the camera class's).
-	b = class_overloads!(b, CameraHandle, "moveToPos", [1, 2, 3], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		let speed = if a.len() == 3 { a[2].0.get_value::<Number>(vm).map(|n| n.0 as f32) } else { None };
-		let Some(p) = pos_args(vm, if a.len() == 3 { &a[..2] } else { a })? else { return Ok::<(), String>(()) };
-		let camera = &mut c.0.borrow_mut().camera;
-		match camera.glide.as_mut() {
-			Some(g) => g.glide((p.0 as f32, p.1 as f32), speed.unwrap_or(GLIDE_SPEED), speed.is_none(), 0.0),
-			None => camera.pos = p,
-		}
-		Ok(())
-	});
-	// (pos) or (pos, margin); an instant camera shows everything.
-	b = class_overloads!(b, CameraHandle, "isInsideScreen", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		let g = c.0.borrow();
-		if g.camera.glide.is_none() {
-			return Ok::<bool, String>(true);
-		}
-		let Some(pos) = first_pos(vm, &a)? else { return Ok(false) };
-		let margin = a.get(1).and_then(|m| m.0.get_value::<Number>(vm)).map_or(0, |n| n.0 as i32);
-		let (cx, cy) = g.camera.pos();
-		let screen = Screen::of(vm);
-		let pixel = screen.to_screen((cx as f32, cy as f32), g.camera.zoom() as f32, (pos.0 as f32, pos.1 as f32));
-		Ok(screen.contains(pixel, margin))
-	});
-	// (vec) or (x, y): the world point under a pixel.
-	b = class_overloads!(b, CameraHandle, "screenToWorld", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		let (x, y) = pos_args(vm, a)?.unwrap_or((0.0, 0.0));
-		let p = screen_to_world(&c.0.borrow().camera, vm, x, y);
-		super::vec(vm, p)
-	});
-	b = b.method("moveToExactly", |c: &mut CameraHandle, vm: &SQVM, Variadic(a): Variadic<Retained>| -> Result<(), String> {
-		if let Some(p) = first_pos(vm, &a)? {
-			glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius(vm, &a));
-		}
-		Ok(())
-	});
+	b = b
+		.method(&overload_key("setPos", 1), |c: &mut CameraHandle, Position(x, y): Position| jump(&mut c.0.borrow_mut().camera, (x, y)))
+		.method(&overload_key("setPos", 2), |c: &mut CameraHandle, x: f64, y: f64| jump(&mut c.0.borrow_mut().camera, (x, y)))
+		.method(&overload_key("jumpTo", 1), |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| {
+			if let Some(p) = entity_pos(vm, &entity) {
+				jump(&mut c.0.borrow_mut().camera, p);
+			}
+		})
+		.method(&overload_key("moveTo", 1), |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| glide_to_entity(c, vm, &entity, 0.0))
+		.method(&overload_key("moveTo", 2), |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity, radius: f64| {
+			glide_to_entity(c, vm, &entity, radius as f32)
+		})
+		.method(&overload_key("moveToTile", 1), |c: &mut CameraHandle, tile: Native<TileHandle>| glide_to_tile(c, &tile, 0.0))
+		.method(&overload_key("moveToTile", 2), |c: &mut CameraHandle, tile: Native<TileHandle>, radius: f64| {
+			glide_to_tile(c, &tile, radius as f32)
+		})
+		// (vec) and (x, y) glide eased at the usual speed; (x, y, speed) at that speed, as
+		// the world camera's (the camera class's).
+		.method(&overload_key("moveToPos", 1), |c: &mut CameraHandle, Position(x, y): Position| move_to_pos(c, (x, y), None))
+		.method(&overload_key("moveToPos", 2), |c: &mut CameraHandle, x: f64, y: f64| move_to_pos(c, (x, y), None))
+		.method(&overload_key("moveToPos", 3), |c: &mut CameraHandle, x: f64, y: f64, speed: f64| {
+			move_to_pos(c, (x, y), Some(speed as f32))
+		})
+		// (pos) or (pos, margin); an instant camera shows everything.
+		.method(&overload_key("isInsideScreen", 1), |c: &mut CameraHandle, vm: &SQVM, Position(x, y): Position| {
+			inside_screen(c, vm, (x, y), 0)
+		})
+		.method(&overload_key("isInsideScreen", 2), |c: &mut CameraHandle, vm: &SQVM, Position(x, y): Position, margin: i64| {
+			inside_screen(c, vm, (x, y), margin as i32)
+		})
+		// (vec) or (x, y): the world point under a pixel.
+		.method(&overload_key("screenToWorld", 1), |c: &mut CameraHandle, vm: &SQVM, Position(x, y): Position| {
+			super::vec(vm, screen_to_world(&c.0.borrow().camera, vm, x, y))
+		})
+		.method(&overload_key("screenToWorld", 2), |c: &mut CameraHandle, vm: &SQVM, x: f64, y: f64| {
+			super::vec(vm, screen_to_world(&c.0.borrow().camera, vm, x, y))
+		});
+	for name in ["setPos", "jumpTo", "moveTo", "moveToTile", "moveToPos", "isInsideScreen", "screenToWorld"] {
+		b = with_dispatcher(b, name);
+	}
+	b = b.method("moveToExactly", |c: &mut CameraHandle, vm: &SQVM, entity: TacticalEntity| glide_to_entity(c, vm, &entity, 0.0));
 	// Zooming and panning ease or shift only a gliding camera; instant, they're looks.
 	b = b
 		.method("zoomTo", |c: &mut CameraHandle, zoom: f64, speed: f64| {
@@ -424,53 +379,40 @@ pub(super) fn build_class(vm: &mut SQVM, grid: &Grid) -> SqClass<CameraHandle> {
 			}
 		});
 	// (dx, dy) ends a glide where it is; (vec) shifts its target too.
-	b = class_overloads!(b, CameraHandle, "move", [1, 2], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		// The entity's position first: its `getPos` reads the grid.
-		let target = match a {
-			[v] => Some(pos_of(vm, &v.0)?),
-			_ => None,
-		};
-		let mut g = c.0.borrow_mut();
-		let Some(glide) = g.camera.glide.as_mut() else { return Ok::<(), String>(()) };
-		let n = |v: &Retained| v.0.get_value::<Number>(vm).map(|n| n.0 as f32);
-		match a {
-			[x, y, ..] => {
-				if let (Some(x), Some(y)) = (n(x), n(y)) {
-					glide.shift((x, y));
+	b = b
+		.method(&overload_key("move", 1), |c: &mut CameraHandle, Position(x, y): Position| {
+			if let Some(glide) = c.0.borrow_mut().camera.glide.as_mut() {
+				glide.shift_with_target((x as f32, y as f32));
+			}
+		})
+		.method(&overload_key("move", 2), |c: &mut CameraHandle, dx: f64, dy: f64| {
+			if let Some(glide) = c.0.borrow_mut().camera.glide.as_mut() {
+				glide.shift((dx as f32, dy as f32));
+			}
+		})
+		// quake(from, to, strength, out, back) along the way from one entity to the other,
+		// or quake(direction, strength, out, back): a gliding camera shakes.
+		.method(
+			&overload_key("quake", 4),
+			|c: &mut CameraHandle, vm: &SQVM, Position(x, y): Position, strength: f64, out: f64, back: f64| {
+				quake(c, vm, (x as f32, y as f32), (strength, out, back));
+			},
+		)
+		.method(
+			&overload_key("quake", 5),
+			|c: &mut CameraHandle, vm: &SQVM, from: TacticalEntity, to: TacticalEntity, strength: f64, out: f64, back: f64| {
+				// The entities' positions first: their `getPos` reads the grid.
+				let (Some(from), Some(to)) = (entity_pos(vm, &from), entity_pos(vm, &to)) else { return };
+				let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+				if dx == 0.0 && dy == 0.0 {
+					return;
 				}
-			}
-			[_] => {
-				if let Some((x, y)) = target {
-					glide.shift_with_target((x as f32, y as f32));
-				}
-			}
-			[] => {}
-		}
-		Ok(())
-	});
-	// quake(from, to, strength, out, back) along the way from one entity to the other,
-	// or quake(direction, strength, out, back): a gliding camera shakes.
-	b = class_overloads!(b, CameraHandle, "quake", [4, 5], |c: &mut CameraHandle, vm: &SQVM, a: &[Retained]| {
-		// The entities' positions first: their `getPos` reads the grid.
-		let from_to = if a.len() >= 5 { Some((Some(pos_of(vm, &a[0].0)?), Some(pos_of(vm, &a[1].0)?))) } else { None };
-		let direction = if a.len() < 5 { first_pos(vm, &a)? } else { None };
-		let mut g = c.0.borrow_mut();
-		let Some(glide) = g.camera.glide.as_mut() else { return Ok::<(), String>(()) };
-		let n = |i: usize| a.get(i).and_then(|v| v.0.get_value::<Number>(vm)).map_or(0.0, |n| n.0 as f32);
-		let now = crate::native::sprite_color::virtual_time(vm);
-		if let Some(from_to) = from_to {
-			let (Some(from), Some(to)) = from_to else { return Ok(()) };
-			let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
-			if dx == 0.0 && dy == 0.0 {
-				return Ok(());
-			}
-			let inv = 1.0 / f64::from(dy * dy + dx * dx).sqrt() as f32;
-			glide.quake((inv * dx, inv * dy), n(2), n(3), n(4), now);
-		} else if let Some(dir) = direction {
-			glide.quake((dir.0 as f32, dir.1 as f32), n(1), n(2), n(3), now);
-		}
-		Ok(())
-	});
+				let inv = 1.0 / f64::from(dy * dy + dx * dx).sqrt() as f32;
+				quake(c, vm, (inv * dx, inv * dy), (strength, out, back));
+			},
+		);
+	b = with_dispatcher(b, "move");
+	b = with_dispatcher(b, "quake");
 	// climbBy(n): the level n higher (lower, negative), kept in range; the battle
 	// topbar's map level buttons climb 1 and -1. Picking, the tiles drawn raised and the
 	// orientation overlays all follow the level.
@@ -483,14 +425,55 @@ pub(super) fn build_class(vm: &mut SQVM, grid: &Grid) -> SqClass<CameraHandle> {
 }
 
 /// `tile.Pos` for a tile argument.
-fn tile_pos_of(g: &TacticalGridState, vm: &SQVM, tile: &Retained) -> Option<(f64, f64)> {
-	let id = g.class.as_ref()?.with_payload(vm, &tile.0, |t| t.id)?;
-	g.tiles.get(id).map(|t| t.world_pos())
+fn tile_pos(g: &TacticalGridState, tile: &Native<TileHandle>) -> Option<(f64, f64)> {
+	g.tiles.get(tile.0.id).map(|t| t.world_pos())
 }
 
-/// A glide's second argument: how close to stop (0 to land on the target).
-fn radius(vm: &SQVM, args: &[Retained]) -> f32 {
-	args.get(1).and_then(|r| r.0.get_value::<Number>(vm)).map_or(0.0, |n| n.0 as f32)
+/// Glide to an entity's position (`radius`: how close to stop, 0 to land on it).
+fn glide_to_entity(c: &CameraHandle, vm: &SQVM, entity: &TacticalEntity, radius: f32) {
+	// The entity's position first: its `getPos` reads the grid.
+	if let Some(p) = entity_pos(vm, entity) {
+		glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius);
+	}
+}
+
+/// Glide to a tile's centre.
+fn glide_to_tile(c: &CameraHandle, tile: &Native<TileHandle>, radius: f32) {
+	let p = tile_pos(&c.0.borrow(), tile);
+	if let Some(p) = p {
+		glide(&mut c.0.borrow_mut().camera, p, GLIDE_SPEED, radius);
+	}
+}
+
+/// `moveToPos`: eased at the usual speed, or at `speed` not eased.
+fn move_to_pos(c: &CameraHandle, p: (f64, f64), speed: Option<f32>) {
+	let camera = &mut c.0.borrow_mut().camera;
+	match camera.glide.as_mut() {
+		Some(g) => g.glide((p.0 as f32, p.1 as f32), speed.unwrap_or(GLIDE_SPEED), speed.is_none(), 0.0),
+		None => camera.pos = p,
+	}
+}
+
+/// `isInsideScreen`: whether `pos` is on screen, `margin` pixels in; an instant camera
+/// shows everything.
+fn inside_screen(c: &CameraHandle, vm: &SQVM, pos: (f64, f64), margin: i32) -> bool {
+	let g = c.0.borrow();
+	if g.camera.glide.is_none() {
+		return true;
+	}
+	let (cx, cy) = g.camera.pos();
+	let screen = Screen::of(vm);
+	let pixel = screen.to_screen((cx as f32, cy as f32), g.camera.zoom() as f32, (pos.0 as f32, pos.1 as f32));
+	screen.contains(pixel, margin)
+}
+
+/// A quake along `dir` (strength, time out, time back) on virtual time; only a gliding
+/// camera shakes.
+fn quake(c: &CameraHandle, vm: &SQVM, dir: (f32, f32), (strength, out, back): (f64, f64, f64)) {
+	let now = crate::native::sprite_color::virtual_time(vm);
+	if let Some(glide) = c.0.borrow_mut().camera.glide.as_mut() {
+		glide.quake(dir, strength as f32, out as f32, back as f32, now);
+	}
 }
 
 /// Whether the camera is centred on `target` within `tolerance`; instant, always.

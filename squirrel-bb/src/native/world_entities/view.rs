@@ -10,11 +10,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqStrongRef, SqTable};
+use crate::native::vec::Position;
 
-use super::{EntityMachine, ignore_missing, vec_xy};
+use super::{EntityMachine, ignore_missing};
 use crate::native::overload::single_overload;
-use crate::native::tactical_entities::unit_identity;
+use crate::native::entity_arg::WorldEntity;
 use crate::native::world_query;
 
 /// `Const.Faction.Player`.
@@ -48,8 +49,8 @@ pub(super) fn hidden_to_player(rec: &super::EntityRecord, view: &PlayerView) -> 
 /// The position of the entity an argument refers to, if it is a registered entity. A
 /// `WeakTableRef` counts as the entity it refers to, as in the original (a contract's
 /// `getDistanceTo(m.Home)` measures to the town).
-fn entity_pos(m: &Machine, vm: &SQVM, other: &SqStrongRef) -> Option<(f64, f64)> {
-	m.borrow().record(unit_identity(vm, other)).map(|rec| rec.pos)
+fn entity_pos(m: &Machine, other: &WorldEntity) -> Option<(f64, f64)> {
+	m.borrow().record(other.identity).map(|rec| rec.pos)
 }
 
 /// The calling entity's position (origin if unregistered).
@@ -95,8 +96,8 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 	// isVisibleToEntity(other, radius): within this entity's Visibility * radius.
 	let is_visible_to_entity = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, other: Retained, radius: Number| -> bool {
-			let Some(other_pos) = entity_pos(&m, vm, &other.0) else {
+		vm.make_closure(move |vm: &SQVM, other: WorldEntity, radius: Number| -> bool {
+			let Some(other_pos) = entity_pos(&m, &other) else {
 				return false;
 			};
 			let machine = m.borrow();
@@ -108,27 +109,23 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 	};
 	let get_distance_to = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, other: Retained| -> f64 {
-			entity_pos(&m, vm, &other.0).map_or(0.0, |p| f64::from(world_query::distance(p, this_pos(&m, vm))))
+		vm.make_closure(move |vm: &SQVM, other: WorldEntity| -> f64 {
+			entity_pos(&m, &other).map_or(0.0, |p| f64::from(world_query::distance(p, this_pos(&m, vm))))
 		})
 	};
 	let get_direction_to = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, other: Retained| -> i64 {
-			entity_pos(&m, vm, &other.0).map_or(0, |p| world_query::direction6(this_pos(&m, vm), p))
+		vm.make_closure(move |vm: &SQVM, other: WorldEntity| -> i64 {
+			entity_pos(&m, &other).map_or(0, |p| world_query::direction6(this_pos(&m, vm), p))
 		})
 	};
 	let get_direction_to_pos = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<i64, String> {
-			Ok(world_query::direction6(this_pos(&m, vm), vec_xy(vm, &pos.0, "getDirectionToPos")?))
-		})
+		vm.make_closure(move |vm: &SQVM, Position(x, y): Position| world_query::direction6(this_pos(&m, vm), (x, y)))
 	};
 	let get_direction8_to = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<i64, String> {
-			Ok(world_query::direction8(this_pos(&m, vm), vec_xy(vm, &pos.0, "getDirection8To")?))
-		})
+		vm.make_closure(move |vm: &SQVM, Position(x, y): Position| world_query::direction8(this_pos(&m, vm), (x, y)))
 	};
 	let get_visibility = {
 		let m = m.clone();
@@ -238,13 +235,12 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrongRef)> {
 	let set_player_pos = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<(), String> {
-			let pos = vec_xy(vm, &pos.0, "setPlayerPos")?;
+		vm.make_closure(move |Position(x, y): Position| {
+			let pos = (x, y);
 			// Which footprints show follows it (see `world_scene_changes`).
 			if std::mem::replace(&mut m.borrow_mut().player_view.pos, pos) != pos {
 				crate::native::world_scene_changes::note();
 			}
-			Ok(())
 		})
 	};
 	// getPlayerPos(): what setPlayerPos stored, an f32 vector (disassembled: World+0x120).

@@ -29,7 +29,7 @@ pub(crate) mod game;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Native, SQVM, SqArray, SqStrongRef, SqTable, Truthy};
+use squirrel::{ClassBuilder, Native, SQVM, SqArray, SqStrongRef, SqTable};
 
 use super::display_modes;
 use super::video_mode::{self, ModeRef, VideoMode, VideoSettings};
@@ -140,7 +140,7 @@ pub(crate) fn install(vm: &mut SQVM) -> VideoSettings {
 	};
 	let set_hardware_sound = {
 		let h = hardware_sound.clone();
-		vm.make_closure(move |on: Truthy| h.set(on.0))
+		vm.make_closure(move |on: bool| h.set(on))
 	};
 	// What's saved: the video mode given, and the rest as the scripts have it now.
 	let save = {
@@ -159,9 +159,9 @@ pub(crate) fn install(vm: &mut SQVM) -> VideoSettings {
 	};
 	let load = {
 		let current = current.clone();
-		vm.make_closure(move |vm: &SQVM, video_only: Truthy| -> Result<bool, String> {
+		vm.make_closure(move |vm: &SQVM, video_only: bool| -> Result<bool, String> {
 			let Some(stored) = current.stored() else { return Ok(false) };
-			if video_only.0 {
+			if video_only {
 				// The original takes the file's mode as the game's, applied at its next start.
 				hardware_sound.set(stored.game.hardware_sound);
 				current.set_mode(stored.video);

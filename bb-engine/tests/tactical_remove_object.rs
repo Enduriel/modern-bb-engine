@@ -129,7 +129,7 @@ fn the_map_level_buttons_climb_within_the_cameras_range() {
 		 s.topbar_options_onSwitchMapLevelDownButtonClicked(); ::__out.push(c.Level); \
 		 c.Level = 7; ::__out.push(c.Level); \
 		 c.Level = -2; ::__out.push(c.Level); \
-		 c.climbBy(1.9); ::__out.push(c.Level); \
+		 c.climbBy(1); ::__out.push(c.Level); \
 		 local w = ::World.getCamera(); w.climbBy(2); ::__out.push(w.Level); w.Level = 3; ::__out.push(w.Level);",
 	);
 	assert_eq!(out, ["1", "2", "3", "3", "2", "0", "0", "3", "0", "1", "0", "0"]);

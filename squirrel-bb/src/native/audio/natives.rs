@@ -23,7 +23,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqArray, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqArray, SqStrongRef, SqTable};
+use crate::native::vec::Position;
 
 use super::ambience::{Entry, layer_index};
 use super::manager::{EFFECTS, SoundManager};
@@ -32,10 +33,6 @@ use crate::native::overload::{make_dispatcher, overload_key};
 type Manager = Rc<RefCell<SoundManager>>;
 
 /// The world position (`vec2f`) a sound plays at.
-fn position(vm: &SQVM, v: &Retained) -> Result<(f32, f32), String> {
-	crate::native::vec::position_f32(vm, &v.0, "Sound.play")
-}
-
 /// `Sound.play` with every argument (`0x4aed40`).
 fn play(m: &mut SoundManager, file: &str, volume: f32, at: (f32, f32), pitch: f32) {
 	if m.audible(EFFECTS) == 0.0 {
@@ -94,17 +91,15 @@ pub(crate) fn install(vm: &mut SQVM, m: &Manager) {
 		let m3 = m.clone();
 		sound.push((
 			overload_key("play", 3),
-			vm.make_closure(move |vm: &SQVM, file: String, volume: Number, at: Retained| -> Result<(), String> {
-				play(&mut m3.borrow_mut(), &file, volume.0 as f32, position(vm, &at)?, 1.0);
-				Ok(())
+			vm.make_closure(move |file: String, volume: Number, at: Position| {
+				play(&mut m3.borrow_mut(), &file, volume.0 as f32, at.f32(), 1.0)
 			}),
 		));
 		let m4 = m.clone();
 		sound.push((
 			overload_key("play", 4),
-			vm.make_closure(move |vm: &SQVM, file: String, volume: Number, at: Retained, pitch: Number| -> Result<(), String> {
-				play(&mut m4.borrow_mut(), &file, volume.0 as f32, position(vm, &at)?, pitch.0 as f32);
-				Ok(())
+			vm.make_closure(move |file: String, volume: Number, at: Position, pitch: Number| {
+				play(&mut m4.borrow_mut(), &file, volume.0 as f32, at.f32(), pitch.0 as f32)
 			}),
 		));
 	}

@@ -78,9 +78,12 @@ fn answers_like_the_original() {
 		doesBrushExist(""),
 		doesBrushExist("no_such_brush"),
 		doesBrushExist("WORLD_BIRDS_01"),
-		doesBrushExist("world_birds_01 "),
-		doesBrushExist(null),
-		doesBrushExist(5)
+		doesBrushExist("world_birds_01 ")
 	"#;
-	assert_eq!(answers(&engine, calls), [true, true, false, false, false, false, false, false]);
+	assert_eq!(answers(&engine, calls), [true, true, false, false, false, false]);
+	// The name must be a string (the original answered false for anything else).
+	for bad in ["doesBrushExist(null)", "doesBrushExist(5)"] {
+		let error = engine.run_script(bad, "brushes").expect_err(bad);
+		assert!(error.contains("expected: 'string'"), "{bad}: {error}");
+	}
 }

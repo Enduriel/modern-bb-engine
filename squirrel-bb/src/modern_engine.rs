@@ -23,7 +23,7 @@
 
 use std::rc::Rc;
 
-use squirrel::{Retained, SQVM, SqRef, SqTable, Variadic};
+use squirrel::{SQVM, SqRef, SqTable, Variadic};
 use unicode_script::Script;
 
 use crate::font_file::{family_name, is_font};
@@ -107,8 +107,7 @@ fn names(value: Option<SqRef<'_>>, what: &str) -> Result<Option<Vec<String>>, St
 }
 
 /// Check and keep a registration from `registerFont`'s arguments.
-fn register<S: ScriptSource>(vm: &SQVM, state: &SharedState<S>, path: &str, options: Option<&Retained>) -> Result<String, String> {
-	let options = options.and_then(|o| o.0.as_table(vm));
+fn register<S: ScriptSource>(_vm: &SQVM, state: &SharedState<S>, path: &str, options: Option<SqTable>) -> Result<String, String> {
 	let member = |key: &str| options.as_ref().and_then(|t| t.get_ref(key));
 	let stands_in_for = names(member("For"), "For")?.filter(|f| !f.iter().any(|f| f == "*"));
 	let known = |f: &str| BITMAP_FONTS.contains(&f) || UI_FAMILIES.contains(&f);
@@ -150,8 +149,12 @@ fn register<S: ScriptSource>(vm: &SQVM, state: &SharedState<S>, path: &str, opti
 pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedState<S>) {
 	let register_font = {
 		let state = state.clone();
-		vm.make_closure(move |vm: &SQVM, path: &str, Variadic(options): Variadic<Retained>| -> Result<String, String> {
-			register(vm, &state, path, options.first())
+		// registerFont(path [, options]): the options are a table.
+		vm.make_closure(move |vm: &SQVM, path: &str, Variadic(options): Variadic<SqTable>| -> Result<String, String> {
+			if options.len() > 1 {
+				return Err("registerFont(path [, options]): wrong number of parameters".to_string());
+			}
+			register(vm, &state, path, options.into_iter().next())
 		})
 	};
 	let transpiler = crate::transpiler::install(vm, state);

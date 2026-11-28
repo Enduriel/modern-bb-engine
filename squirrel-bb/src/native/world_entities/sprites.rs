@@ -14,9 +14,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{SQVM, SqStrongRef, SqTable};
+use crate::native::vec::Position;
 
-use super::{EntityMachine, SpriteData, vec_xy};
+use super::{EntityMachine, SpriteData};
 
 type Machine = Rc<RefCell<EntityMachine>>;
 
@@ -89,11 +90,7 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 	};
 	let set_offset = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, name: &str, offset: Retained| -> Result<(), String> {
-			let offset = vec_xy(vm, &offset.0, "setSpriteOffset")?;
-			with_sprite(&m, vm, &name, |s| s.offset = offset);
-			Ok(())
-		})
+		vm.make_closure(move |vm: &SQVM, name: &str, Position(x, y): Position| with_sprite(&m, vm, name, |s| s.offset = (x, y)))
 	};
 	let set_scaling = {
 		let m = m.clone();

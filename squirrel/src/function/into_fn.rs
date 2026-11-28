@@ -42,6 +42,8 @@ struct ClosureFn {
 	invoke: Box<dyn FnMut(&SQVM) -> squirrel_sys::SQInteger>,
 	nparamscheck: i64,
 	typemask: String,
+	/// The Rust parameter types, for diagnostics (see [`SqFunction::arg_types`]).
+	arg_types: Vec<String>,
 	/// What the profiler calls it: the closure's type name (which names the function
 	/// that made it) and where it was registered.
 	label: String,
@@ -57,6 +59,9 @@ impl SqFunction for ClosureFn {
 	fn typemask(&self) -> Option<&str> {
 		Some(self.typemask.as_str())
 	}
+	fn arg_types(&self) -> &[String] {
+		&self.arg_types
+	}
 	fn label(&self) -> &str {
 		&self.label
 	}
@@ -70,6 +75,16 @@ macro_rules! count_one {
 	($t:ident) => {
 		1i64
 	};
+}
+
+/// The parameters' Rust type names, a variadic tail (`; rest V`) as `...V`.
+macro_rules! arg_types {
+	($($arg:ident),* $(; rest $var:ident)?) => {{
+		#[allow(unused_mut)]
+		let mut types: Vec<String> = vec![$(std::any::type_name::<$arg>().to_string()),*];
+		$( types.push(format!("...{}", std::any::type_name::<$var>())); )?
+		types
+	}};
 }
 
 macro_rules! impl_into_sq_function {
@@ -112,7 +127,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -161,7 +176,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*; rest Var), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -203,7 +218,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -251,7 +266,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*; rest Var), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -293,7 +308,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -334,7 +349,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 
@@ -381,7 +396,7 @@ macro_rules! impl_into_sq_function {
 					}
 				};
 
-				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, label: std::any::type_name::<Func>().to_string() })
+				Box::new(ClosureFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: arg_types!($($arg),*; rest Var), label: std::any::type_name::<Func>().to_string() })
 			}
 		}
 	};
@@ -396,6 +411,10 @@ impl_into_sq_function!(A0, A1, A2, A3, A4);
 impl_into_sq_function!(A0, A1, A2, A3, A4, A5);
 impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6);
 impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6, A7);
+impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6, A7, A8);
+impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9);
+impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
+impl_into_sq_function!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
 
 // `&SQVM` + `This` + `Variadic`, with no fixed args: `FnMut(&SQVM, This, Variadic<V>)`.
 // This is the exact shape of a Sqrat-style overload dispatcher — it needs the VM (to
@@ -438,6 +457,7 @@ where
 			invoke: Box::new(invoke),
 			nparamscheck,
 			typemask,
+			arg_types: arg_types!(; rest Var),
 			label: std::any::type_name::<Func>().to_string(),
 		})
 	}
@@ -470,6 +490,7 @@ where
 			invoke: Box::new(invoke),
 			nparamscheck,
 			typemask,
+			arg_types: vec!["...StackArgs".to_string()],
 			label: std::any::type_name::<Func>().to_string(),
 		})
 	}

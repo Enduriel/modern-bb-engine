@@ -31,7 +31,8 @@ pub(crate) mod zone;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqClass, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqClass, SqStrongRef, SqTable};
+use crate::native::vec::{Position, TileCoords};
 
 use crate::module::FileReader;
 use crate::native::moving_sprites::Moving;
@@ -702,8 +703,7 @@ impl TacticalGrid {
 		// Tactical.worldToTile(pos): the tile drawn at a world point (see `picking`).
 		let world_to_tile = {
 			let grid = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<SqStrongRef, String> {
-				let (x, y) = crate::native::vec::position(vm, &pos.0, "worldToTile")?;
+			vm.make_closure(move |vm: &SQVM, Position(x, y): Position| -> Result<SqStrongRef, String> {
 				let mut g = grid.borrow_mut();
 				let masks = g.hex_masks().ok_or("worldToTile: the game data has no gfx/masks/hex_mask.0-3")?;
 				let (q, r) = picking::world_to_tile(&g, &masks, g.camera.level, x, y);
@@ -760,8 +760,7 @@ impl TacticalGrid {
 		};
 		let get_tile_1 = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, coords: Retained| -> Result<SqStrongRef, String> {
-				let (q, r) = crate::native::vec::tile_coords(vm, &coords.0, "getTile")?;
+			vm.make_closure(move |vm: &SQVM, TileCoords(q, r): TileCoords| -> Result<SqStrongRef, String> {
 				let id = g.borrow().idx_axial(q, r).ok_or_else(|| format!("getTile: ({q}, {r}) is off the map"))?;
 				tile_handle(&g, vm, id).ok_or_else(|| "getTile: no tile class".to_string())
 			})
@@ -776,8 +775,7 @@ impl TacticalGrid {
 		let get_tile_dispatch = make_dispatcher(vm, "getTile");
 		let tile_to_world_1 = {
 			let grid = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, coords: Retained| -> Result<Option<SqStrongRef>, String> {
-				let (q, r) = crate::native::vec::tile_coords(vm, &coords.0, "tileToWorld")?;
+			vm.make_closure(move |vm: &SQVM, TileCoords(q, r): TileCoords| -> Result<Option<SqStrongRef>, String> {
 				let g = grid.borrow();
 				vec(vm, g.idx_axial(q, r).map_or_else(|| tile_pos(q, r + q / 2), |id| g.tiles[id].world_pos()))
 			})
@@ -797,11 +795,7 @@ impl TacticalGrid {
 		// Tactical.loadResources() (which then loads them all) stays a no-op.
 		let add_resource = {
 			let sprites = self.grid.borrow().sprites.clone();
-			vm.make_closure(move |vm: &SQVM, path: Retained| {
-				if let Some(path) = path.0.get_value::<String>(vm) {
-					sprites.hint(&path);
-				}
-			})
+			vm.make_closure(move |path: &str| sprites.hint(path))
 		};
 
 		// Tactical.loadResources(): the original's flush of the hints above. Each hint

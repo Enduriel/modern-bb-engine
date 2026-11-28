@@ -7,7 +7,7 @@
 //! more counts as the id's remainder; ours are a [`FactionSet`] (see
 //! `docs/differences.md`).
 
-use squirrel::{SQVM, SqArray, SqStrongRef};
+use squirrel::SqArray;
 
 use super::Highlight;
 use crate::native::tactical_entities::Units;
@@ -16,8 +16,7 @@ use crate::native::tactical_grid::visibility::PLAYER;
 use crate::native::tactical_grid::{Grid, TacticalGridState};
 
 /// Highlight the tiles; whether `allied` was an array (and the map may have changed).
-pub(super) fn highlight(grid: &Grid, units: &Units, vm: &SQVM, allied: &SqStrongRef) -> bool {
-	let Some(allied) = allied.get_value::<SqArray>(vm) else { return false };
+pub(super) fn highlight(grid: &Grid, units: &Units, allied: &SqArray) -> bool {
 	let allied = FactionSet::of(&allied.iter::<i64>().collect::<Vec<_>>());
 	let hostile_at = |g: &TacticalGridState, id: usize| {
 		g.tiles[id]

@@ -9,12 +9,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Native, Number, Retained, SQVM, SqArray, SqStrongRef, Variadic};
+use squirrel::{Native, Number, SQVM, SqArray, SqStrongRef};
 
 use super::{TacticalMachine, UnitSpriteData};
 use crate::native::battle_effects::{Head, Projectile, flight_time};
 use crate::native::sprite_color::virtual_time;
 use crate::native::tactical_grid::{TileHandle, heads};
+use crate::native::color::Color;
+use crate::native::vec::Position;
 
 type Machine = Rc<RefCell<TacticalMachine>>;
 
@@ -37,16 +39,6 @@ fn tile_of(t: &TileHandle) -> ((f32, f32), usize) {
 }
 
 
-/// Argument `i` as a number (0 if missing).
-fn num(vm: &SQVM, args: &[Retained], i: usize) -> f32 {
-	args.get(i).and_then(|a| a.0.get_value::<Number>(vm)).map_or(0.0, |n| n.0 as f32)
-}
-
-/// Argument `i` as a `vec2f`'s `X`, `Y` (0, 0 if missing).
-fn vec2(vm: &SQVM, args: &[Retained], i: usize, native: &str) -> Result<(f32, f32), String> {
-	args.get(i).map_or(Ok((0.0, 0.0)), |v| crate::native::vec::position_f32(vm, &v.0, native))
-}
-
 /// `brush`'s rotation speed, or `None` for an unknown brush.
 fn brush_speed(m: &Machine, brush: &str) -> Option<f32> {
 	m.borrow().sprites.with(|r| r.get(brush).map(|(_, s)| s.rotation_speed))
@@ -56,46 +48,58 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 	// spawnIconEffect(brush, tile, offsetX, offsetY, scale, fadeIn, stay, fadeOut, movement)
 	let icon = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, Variadic(a): Variadic<Retained>| -> Result<(), String> {
-			let movement = vec2(vm, &a, 6, "spawnIconEffect")?;
-			let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return Ok(()) };
-			let ((x, y), id) = tile_of(&tile.0);
-			let phases = crate::native::battle_effects::Phases {
-				fade_in: num(vm, &a, 3),
-				stay: num(vm, &a, 4),
-				fade_out: num(vm, &a, 5),
-			};
-			let pos = (x + num(vm, &a, 0), y + num(vm, &a, 1));
-			effects.borrow_mut().spawn_icon(brush, id, pos, num(vm, &a, 2), phases, movement, virtual_time(vm));
-			Ok(())
-		})
+		vm.make_closure(
+			move |vm: &SQVM,
+			      brush: String,
+			      tile: Native<TileHandle>,
+			      offset_x: f64,
+			      offset_y: f64,
+			      scale: f64,
+			      fade_in: f64,
+			      stay: f64,
+			      fade_out: f64,
+			      movement: Position| {
+				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
+				let ((x, y), id) = tile_of(&tile.0);
+				let phases = crate::native::battle_effects::Phases { fade_in: fade_in as f32, stay: stay as f32, fade_out: fade_out as f32 };
+				let pos = (x + offset_x as f32, y + offset_y as f32);
+				effects.borrow_mut().spawn_icon(brush, id, pos, scale as f32, phases, movement.f32(), virtual_time(vm));
+			},
+		)
 	};
 	// spawnAttackEffect(brush, tile, offsetX, offsetY, fadeIn, stay, fadeOut, movement,
 	// switchMs, movementAfter, inFront)
 	let attack = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, Variadic(a): Variadic<Retained>| -> Result<(), String> {
-			let moves = [vec2(vm, &a, 5, "spawnAttackEffect")?, vec2(vm, &a, 7, "spawnAttackEffect")?];
-			let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return Ok(()) };
-			let ((x, y), _) = tile_of(&tile.0);
-			let phases = crate::native::battle_effects::Phases {
-				fade_in: num(vm, &a, 2),
-				stay: num(vm, &a, 3),
-				fade_out: num(vm, &a, 4),
-			};
-			let pos = (x + num(vm, &a, 0), y + num(vm, &a, 1));
-			effects.borrow_mut().spawn_attack(brush, pos, phases, moves, num(vm, &a, 6), virtual_time(vm));
-			Ok(())
-		})
+		vm.make_closure(
+			move |vm: &SQVM,
+			      brush: String,
+			      tile: Native<TileHandle>,
+			      offset_x: f64,
+			      offset_y: f64,
+			      fade_in: f64,
+			      stay: f64,
+			      fade_out: f64,
+			      movement: Position,
+			      switch_ms: f64,
+			      movement_after: Position,
+			      _in_front: bool| {
+				let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
+				let ((x, y), _) = tile_of(&tile.0);
+				let phases = crate::native::battle_effects::Phases { fade_in: fade_in as f32, stay: stay as f32, fade_out: fade_out as f32 };
+				let pos = (x + offset_x as f32, y + offset_y as f32);
+				let moves = [movement.f32(), movement_after.f32()];
+				effects.borrow_mut().spawn_attack(brush, pos, phases, moves, switch_ms as f32, virtual_time(vm));
+			},
+		)
 	};
 	// spawnPoolEffect(brush, tile, alpha, scale, flags)
 	let pool = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, Variadic(a): Variadic<Retained>| {
+		vm.make_closure(move |vm: &SQVM, brush: String, tile: Native<TileHandle>, alpha: f64, scale: f64, flags: i64| {
 			let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) else { return };
 			let (_, id) = tile_of(&tile.0);
-			let flags = a.get(2).and_then(|f| f.0.get_value::<Number>(vm)).map_or(0, |n| n.0 as i64);
-			effects.borrow_mut().spawn_pool(id, brush, num(vm, &a, 0), num(vm, &a, 1), flags, virtual_time(vm));
+			effects.borrow_mut().spawn_pool(id, brush, alpha as f32, scale as f32, flags, virtual_time(vm));
 		})
 	};
 	// spawnSpriteEffect(brush, color, tile, offsetX, offsetY, scaleFrom, scaleTo, hold,
@@ -103,18 +107,27 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 	let sprite_effect = {
 		let m = m.clone();
 		vm.make_closure(
-			move |vm: &SQVM, brush: String, color: Retained, tile: Native<TileHandle>, Variadic(a): Variadic<Retained>| {
+			move |vm: &SQVM,
+			      brush: String,
+			      color: Native<Color>,
+			      tile: Native<TileHandle>,
+			      offset_x: f64,
+			      offset_y: f64,
+			      scale_from: f64,
+			      scale_to: f64,
+			      hold: f64,
+			      fade_in: f64,
+			      fade_out: f64| {
 				if let (Some(_), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) {
 					let ((x, y), _) = tile_of(&tile.0);
-					let argb = crate::native::color::color_argb(vm, &color.0).unwrap_or(0xffff_ffff);
 					let effect = crate::native::battle_effects::SpriteEffect::new(
 						brush,
-						(x + num(vm, &a, 0), y + num(vm, &a, 1)),
-						argb,
-						(num(vm, &a, 2), num(vm, &a, 3)),
-						num(vm, &a, 4),
-						num(vm, &a, 5),
-						num(vm, &a, 6),
+						(x + offset_x as f32, y + offset_y as f32),
+						color.0.argb,
+						(scale_from as f32, scale_to as f32),
+						hold as f32,
+						fade_in as f32,
+						fade_out as f32,
 						virtual_time(vm),
 					);
 					effects.borrow_mut().spawn_sprite(effect);
@@ -127,9 +140,9 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 	// (brush names), which the script colours; the head flies off with them.
 	let head_effect = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, layers: SqArray, Variadic(a): Variadic<Retained>| -> Result<SqStrongRef, String> {
-			let offset = vec2(vm, &a, 0, "spawnHeadEffect")?;
-			let rotation = num(vm, &a, 1);
+		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, layers: SqArray, offset: Position, rotation: f64, pool: String| -> SqStrongRef {
+			let offset = offset.f32();
+			let rotation = rotation as f32;
 			let (class, sprites) = {
 				let mm = m.borrow();
 				(mm.sprite_class.clone(), mm.sprites.clone())
@@ -151,7 +164,7 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 			let effects = m.borrow().effects.clone();
 			if let Some(effects) = effects {
 				let ((x, y), id) = tile_of(&tile.0);
-				let pool = a.get(2).and_then(|p| p.0.get_value::<String>(vm)).filter(|p| brush_speed(&m, p).is_some());
+				let pool = Some(pool).filter(|p| brush_speed(&m, p).is_some());
 				// Where it lands, and the mark it leaves there (see `heads`), before the
 				// effects are borrowed: having to land at home clears the tile's heads.
 				let crt = effects.borrow().crt();
@@ -161,19 +174,18 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 				let head = Head::new(&rng, id, (x, y), land, handles, pool, offset, rotation, virtual_time(vm));
 				effects.borrow_mut().spawn_head(head);
 			}
-			Ok(out.to_strong())
+			out.to_strong()
 		})
 	};
 	// spawnProjectileEffect(brush, from, to, scale, timeScale, rotated, flip) -> ms.
 	let projectile = {
 		let m = m.clone();
 		vm.make_closure(
-			move |vm: &SQVM, brush: String, from: Native<TileHandle>, to: Native<TileHandle>, scale: Number, time_scale: Number, Variadic(a): Variadic<Retained>| -> i64 {
+			move |vm: &SQVM, brush: String, from: Native<TileHandle>, to: Native<TileHandle>, scale: Number, time_scale: Number, rotated: bool, flip: bool| -> i64 {
 				let ((fx, fy), _) = tile_of(&from.0);
 				let ((tx, ty), _) = tile_of(&to.0);
 				let ms = projectile_ms((f64::from(fx), f64::from(fy)), (f64::from(tx), f64::from(ty)), time_scale.0 as f32);
 				if let (Some(speed), Some(effects)) = (brush_speed(&m, &brush), m.borrow().effects.clone()) {
-					let flag = |i: usize| a.get(i).and_then(|v| v.0.get_value::<bool>(vm)).unwrap_or(false);
 					let projectile = Projectile::new(
 						brush,
 						(fx, fy),
@@ -181,8 +193,8 @@ pub(super) fn natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqStrong
 						virtual_time(vm),
 						scale.0 as f32,
 						time_scale.0 as f32,
-						flag(0),
-						flag(1),
+						rotated,
+						flip,
 						speed,
 					);
 					effects.borrow_mut().spawn_projectile(projectile);

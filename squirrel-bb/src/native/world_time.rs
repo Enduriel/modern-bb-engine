@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Number, Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{ClassBuilder, Native, Number, SQVM, SqStrongRef, SqTable};
 
 use super::world_nav::cvtt_i32;
 
@@ -279,11 +279,7 @@ pub(crate) fn world_entries(
 	// update does, 0x4e6afc).
 	let set_ambient_color = {
 		let c = clock.clone();
-		vm.make_closure(move |vm: &SQVM, color: Retained| -> Result<(), String> {
-			let argb = super::color::color_argb(vm, &color.0).ok_or("setAmbientColor: not a color")?;
-			c.borrow_mut().ambient = argb;
-			Ok(())
-		})
+		vm.make_closure(move |color: Native<super::color::Color>| c.borrow_mut().ambient = color.0.argb)
 	};
 	let get_global_visibility_mult = {
 		let c = clock.clone();

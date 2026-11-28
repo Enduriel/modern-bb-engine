@@ -97,39 +97,12 @@ pub(crate) fn make_dispatcher(vm: &mut SQVM, base_name: &str) -> SqStrongRef {
 	vm.make_closure(move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args))
 }
 
-/// The parameter check of a leaf that takes its arguments as a `Variadic`: the dispatcher
-/// only picks it for exactly `arity` arguments, and a direct call through its slot with
-/// another count fails as a native's own parameter check would.
-pub(crate) fn expect_arity(args: usize, arity: usize) -> Result<(), String> {
-	if args == arity { Ok(()) } else { Err("wrong number of parameters".to_string()) }
+/// Add the strict dispatcher for an overloaded class method `name` whose leaves (one per
+/// arity, under [`overload_key`], each typed as an ordinary method) are already on `b`.
+pub(crate) fn with_dispatcher<T: 'static>(b: squirrel::ClassBuilder<T>, name: &str) -> squirrel::ClassBuilder<T> {
+	let dispatcher = Overload::new(name);
+	b.native_method(name, move |vm: &SQVM, this: This, args: StackArgs| dispatcher.dispatch(vm, this, args))
 }
-
-/// Bind `$body` as class method `$name`, overloaded as the original's Sqrat bindings have
-/// it: a leaf per arity in `[$n, …]` under [`overload_key`] (each refusing another count,
-/// see [`expect_arity`]) and the strict dispatcher under `$name`. `$body` is
-/// `|payload: &mut $T, vm, args: &[Retained]| -> Result<_, String>`; the leaves share it.
-/// (A macro: a generic function couldn't name the leaves' return-value bound.)
-macro_rules! class_overloads {
-	($b:expr, $T:ty, $name:expr, [$($n:expr),+], $body:expr) => {{
-		let body = std::rc::Rc::new($body);
-		let b = $b;
-		$(
-			let leaf = body.clone();
-			let b = b.method(
-				&$crate::native::overload::overload_key($name, $n),
-				move |t: &mut $T, vm: &squirrel::SQVM, squirrel::Variadic(a): squirrel::Variadic<squirrel::Retained>| {
-					$crate::native::overload::expect_arity(a.len(), $n)?;
-					(*leaf)(t, vm, &a)
-				},
-			);
-		)+
-		let dispatcher = $crate::native::overload::Overload::new($name);
-		b.native_method($name, move |vm: &squirrel::SQVM, this: squirrel::This, args: squirrel::StackArgs| {
-			dispatcher.dispatch(vm, this, args)
-		})
-	}};
-}
-pub(crate) use class_overloads;
 
 /// The two slots of a native method the original binds as a Sqrat overload with a single
 /// arity (e.g. `storeSpriteColors`, only `"__sqrat_ol_ storeSpriteColors_0"`): the leaf

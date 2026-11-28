@@ -13,12 +13,13 @@ use std::rc::Rc;
 
 use squirrel::{
 	ClassBuilder, Number, Native, NewInstance, Retained, SQVM, SqArray, SqBytes, SqClass, SqStrongRef, SqTable, StackArgs, This,
-	Variadic,
+	Truncating, Variadic,
 };
 
 use super::fog_mask::{FogMask, FogPatch, FogStamp};
 use crate::scene::SceneRegionText;
 use super::overload::{Overload, make_dispatcher, overload_key};
+use super::vec::{Position, TileCoords};
 use super::world_detail::{self, Clear, Detail, DetailData, DetailHandle};
 use crate::native::{EngineRng, EntityIds, Sprites};
 use super::world_layout;
@@ -163,9 +164,8 @@ impl PathData {
 	}
 
 	/// The tile id of axial tile coordinates (a `vec2i`), if on the map.
-	fn tile_of(&self, vm: &SQVM, coords: &SqStrongRef, native: &str) -> Result<Option<usize>, String> {
-		let (q, r) = super::vec::tile_coords(vm, coords, native)?;
-		Ok(self.grid.borrow().idx(q, r + q / 2))
+	fn tile_of(&self, TileCoords(q, r): TileCoords) -> Option<usize> {
+		self.grid.borrow().idx(q, r + q / 2)
 	}
 }
 
@@ -278,12 +278,18 @@ impl GridState {
 /// The payload behind a `WorldTile` instance: a borrowed handle into the grid (an
 /// `Rc` to the store + the tile's flat id). Cheap to clone.
 #[derive(Clone)]
-struct TileHandle {
+pub(crate) struct TileHandle {
 	grid: Rc<RefCell<GridState>>,
 	id: usize,
 }
 
 impl TileHandle {
+	/// The tile's centre in the world (its `Pos`).
+	pub(crate) fn world_pos(&self) -> (f64, f64) {
+		let (c, r) = self.with(|d| (d.col, d.row));
+		world_layout::tile_pos(c, r)
+	}
+
 	fn with<R>(&self, f: impl FnOnce(&TileData) -> R) -> R {
 		f(&self.grid.borrow().tiles[self.id])
 	}
@@ -464,7 +470,8 @@ impl WorldGrid {
 		let get_tile_square = {
 			let g = self.grid.clone();
 			vm.make_closure(
-				move |col: i64, row: i64| -> Option<NewInstance<TileHandle>> { tile_new(&g, col, row) },
+				// Vanilla's worldgen tile templates pass float coordinates, taken truncated.
+				move |col: Truncating, row: Truncating| -> Option<NewInstance<TileHandle>> { tile_new(&g, col.0, row.0) },
 			)
 		};
 		// World.getAllTilesOfRegion(region): every tile of that region, column by column
@@ -498,9 +505,8 @@ impl WorldGrid {
 		// and entity getTile delegates with (q, r) [2-arg].
 		let get_tile_1 = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, coords: Retained| -> Result<Option<NewInstance<TileHandle>>, String> {
-				let (q, r) = super::vec::tile_coords(vm, &coords.0, "getTile")?;
-				Ok(tile_new(&g, q, r + q / 2)) // axial -> square
+			vm.make_closure(move |TileCoords(q, r): TileCoords| -> Option<NewInstance<TileHandle>> {
+				tile_new(&g, q, r + q / 2) // axial -> square
 			})
 		};
 		let get_tile_2 = {
@@ -632,8 +638,7 @@ impl WorldGrid {
 		// mask at `pos` with scale rt (see `fog_mask`).
 		let uncover_fog_of_war = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained, radius: Number| -> Result<(), String> {
-				let (px, py) = super::vec::position(vm, &pos.0, "uncoverFogOfWar")?;
+			vm.make_closure(move |Position(px, py): Position, radius: Number| -> Result<(), String> {
 				let mut grid = g.borrow_mut();
 				let (w, h) = (grid.width, grid.height);
 				let (cq, cr) = world_layout::world_to_tile(px, py, w, h);
@@ -678,9 +683,8 @@ impl WorldGrid {
 		let find_next_region = {
 			let g = self.grid.clone();
 			vm.make_closure(
-				move |vm: &SQVM, tile: Retained, dist: i64, ty: i64| -> Result<i64, String> {
-					let (q, r) = resolve_nav_coords(vm, &tile.0)
-						.ok_or("findNextRegion: could not resolve tile")?;
+				move |tile: Native<TileHandle>, dist: i64, ty: i64| -> Result<i64, String> {
+					let (q, r) = tile.0.with(|d| (d.q, d.r));
 					let grid = g.borrow();
 					let found = world_search::flood_last(
 						(q, r),
@@ -699,8 +703,7 @@ impl WorldGrid {
 		// pixel position (consumed by getTile); exact original semantics, see world_layout.
 		let world_to_tile = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<SqStrongRef, String> {
-				let (px, py) = super::vec::position(vm, &pos.0, "worldToTile")?;
+			vm.make_closure(move |vm: &SQVM, Position(px, py): Position| -> Result<SqStrongRef, String> {
 				let (w, h) = {
 					let grid = g.borrow();
 					(grid.width, grid.height)
@@ -715,13 +718,12 @@ impl WorldGrid {
 			let g = self.grid.clone();
 			vm.make_closure(
 				move |vm: &SQVM,
-				      tile: Retained,
+				      tile: Native<TileHandle>,
 				      dist: i64,
 				      ty: i64,
 				      mut result: SqTable|
 				      -> Result<bool, String> {
-					let (q, r) = resolve_nav_coords(vm, &tile.0)
-						.ok_or("findNextTileOfType: could not resolve tile")?;
+					let (q, r) = tile.0.with(|d| (d.q, d.r));
 					let found = {
 						let grid = g.borrow();
 						super::tile_of_type::next_tile_of_type(
@@ -754,8 +756,8 @@ impl WorldGrid {
 		// kept for the renderer (`0x4f0350`; see `SceneRegionText`).
 		let spawn_region_text = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, name: SqBytes, scale: Number, rotation: Number, pos: Retained| -> Result<(), String> {
-				let pos = super::vec::position_f32(vm, &pos.0, "spawnRegionText")?;
+			vm.make_closure(move |name: SqBytes, scale: Number, rotation: Number, pos: Position| -> Result<(), String> {
+				let pos = pos.f32();
 				let mut g = g.borrow_mut();
 				// It's a scene entity in the original, so it takes an id.
 				let id = g.ids.next();
@@ -797,17 +799,13 @@ impl WorldGrid {
 				let g = self.grid.clone();
 				vm.make_closure(
 					move |vm: &SQVM,
-					      from: Retained,
-					      to: Retained,
+					      from: Native<TileHandle>,
+					      to: Native<TileHandle>,
 					      settings: SqTable,
 					      max_len: i64|
 					      -> Result<Option<SqStrongRef>, String> {
-						// Resolve endpoints BEFORE borrowing the grid (resolving an entity
-						// calls getTile → World.getTile, which borrows the grid).
-						let from_c = resolve_nav_coords(vm, &from.0)
-							.ok_or("findPath: could not resolve 'from'")?;
-						let to_c = resolve_nav_coords(vm, &to.0)
-							.ok_or("findPath: could not resolve 'to'")?;
+						let from_c = from.0.with(|d| (d.q, d.r));
+						let to_c = to.0.with(|d| (d.q, d.r));
 						let nav = nav_settings(&settings);
 						let tiles = {
 							let grid = g.borrow();
@@ -1216,10 +1214,7 @@ fn tile_to_world_overloads(vm: &mut SQVM, grid: &Rc<RefCell<GridState>>) -> Vec<
 		create_vec.call_ret::<SqStrongRef, _>(vm, (x, y))
 	}
 	let g = grid.clone();
-	let from_coords = vm.make_closure(move |vm: &SQVM, coords: Retained| -> Result<Option<SqStrongRef>, String> {
-		let (q, r) = super::vec::tile_coords(vm, &coords.0, "tileToWorld")?;
-		centre(&g, vm, q, r)
-	});
+	let from_coords = vm.make_closure(move |vm: &SQVM, TileCoords(q, r): TileCoords| centre(&g, vm, q, r));
 	let g = grid.clone();
 	let from_xy = vm.make_closure(move |vm: &SQVM, q: i64, r: i64| centre(&g, vm, q, r));
 	let dispatch = make_dispatcher(vm, "tileToWorld");
@@ -1273,22 +1268,19 @@ fn build_world_navigation_path_class(vm: &mut SQVM) -> SqClass<PathData> {
 			}
 			p.coords_at(vm, p.tiles.len() - 1)
 		})
-		.method("pushFront", |p: &mut PathData, vm: &SQVM, coords: Retained| -> Result<(), String> {
-			if let Some(id) = p.tile_of(vm, &coords.0, "pushFront")? {
+		.method("pushFront", |p: &mut PathData, coords: TileCoords| {
+			if let Some(id) = p.tile_of(coords) {
 				p.tiles.insert(p.cursor, id);
 			}
-			Ok(())
 		})
-		.method("pushBack", |p: &mut PathData, vm: &SQVM, coords: Retained| -> Result<(), String> {
-			if let Some(id) = p.tile_of(vm, &coords.0, "pushBack")? {
+		.method("pushBack", |p: &mut PathData, coords: TileCoords| {
+			if let Some(id) = p.tile_of(coords) {
 				p.tiles.push(id);
 			}
-			Ok(())
 		})
 		// isAtWaypoint(pos): within 4 px of the current waypoint's tile centre (an empty
 		// path counts as arrived). From the original's disassembly.
-		.method("isAtWaypoint", |p: &mut PathData, vm: &SQVM, pos: Retained| -> Result<bool, String> {
-			let (x, y) = super::vec::position(vm, &pos.0, "isAtWaypoint")?;
+		.method("isAtWaypoint", |p: &mut PathData, Position(x, y): Position| -> Result<bool, String> {
 			let Some(&id) = p.tiles.get(p.cursor) else {
 				return Ok(true);
 			};
@@ -1322,23 +1314,6 @@ fn nav_settings(t: &SqTable) -> NavSettings {
 	s.road_only = t.get::<bool>("RoadOnly").unwrap_or(false);
 	s.stop_at_road = t.get::<bool>("StopAtRoad").unwrap_or(false);
 	s
-}
-
-/// Resolve a `findPath` argument — a `WorldTile`, or an entity with `getTile()` — to its
-/// axial `(q, r)`. Tiles answer the `X`/`Y` properties directly; an entity falls through
-/// to its tile.
-fn resolve_nav_coords(vm: &SQVM, arg: &SqStrongRef) -> Option<(i64, i64)> {
-	if let (Some(q), Some(r)) = (
-		arg.get_member::<i64>(vm, "X"),
-		arg.get_member::<i64>(vm, "Y"),
-	) {
-		return Some((q, r));
-	}
-	let tile = arg
-		.call_method_ret::<SqStrongRef, _>(vm, "getTile", ())
-		.ok()
-		.flatten()?;
-	Some((tile.get_member::<i64>(vm, "X")?, tile.get_member::<i64>(vm, "Y")?))
 }
 
 /// Build the `WorldTile` native class: scalar fields + object-coord fields + the
@@ -1509,27 +1484,14 @@ fn build_world_tile_class(vm: &mut SQVM) -> SqClass<TileHandle> {
 		)
 		.method(
 			&overload_key("spawnDetail", 4),
-			|t: &mut TileHandle,
-			 vm: &SQVM,
-			 brush: &str,
-			 z: Retained,
-			 flags: Retained,
-			 flipped: Retained|
-			 -> Option<SqStrongRef> {
-				make_detail(t, vm, detail_args(vm, brush, &z, &flags, &flipped), false, (0.0, 0.0))
+			|t: &mut TileHandle, vm: &SQVM, brush: &str, z: i64, flags: i64, flipped: bool| -> Option<SqStrongRef> {
+				make_detail(t, vm, detail_args(brush, z, flags, flipped), false, (0.0, 0.0))
 			},
 		)
 		.method(
 			&overload_key("spawnDetail", 5),
-			|t: &mut TileHandle,
-			 vm: &SQVM,
-			 brush: &str,
-			 z: Retained,
-			 flags: Retained,
-			 flipped: Retained,
-			 _fade_in: Retained|
-			 -> Option<SqStrongRef> {
-				make_detail(t, vm, detail_args(vm, brush, &z, &flags, &flipped), false, (0.0, 0.0))
+			|t: &mut TileHandle, vm: &SQVM, brush: &str, z: i64, flags: i64, flipped: bool, _fade_in: bool| -> Option<SqStrongRef> {
+				make_detail(t, vm, detail_args(brush, z, flags, flipped), false, (0.0, 0.0))
 			},
 		)
 		.method(
@@ -1537,14 +1499,13 @@ fn build_world_tile_class(vm: &mut SQVM) -> SqClass<TileHandle> {
 			|t: &mut TileHandle,
 			 vm: &SQVM,
 			 brush: &str,
-			 z: Retained,
-			 flags: Retained,
-			 flipped: Retained,
-			 _fade_in: Retained,
-			 offset: Retained|
-			 -> Result<Option<SqStrongRef>, String> {
-				let offset = super::vec::position_f32(vm, &offset.0, "spawnDetail")?;
-				Ok(make_detail(t, vm, detail_args(vm, brush, &z, &flags, &flipped), false, offset))
+			 z: i64,
+			 flags: i64,
+			 flipped: bool,
+			 _fade_in: bool,
+			 offset: Position|
+			 -> Option<SqStrongRef> {
+				make_detail(t, vm, detail_args(brush, z, flags, flipped), false, offset.f32())
 			},
 		)
 		.native_method(
@@ -1569,20 +1530,19 @@ fn build_world_tile_class(vm: &mut SQVM) -> SqClass<TileHandle> {
 		.method("getBrush", |t: &mut TileHandle| -> String { t.with(|d| d.brush.to_string()) });
 
 	// Removing details. `clear()` removes all, `clear(mask)` those with any of the
-	// type bits, `clearAllBut(mask)` those with none; `clearAndFade` removes like
-	// `clear` (the fade is visual). `clear` and `clearAllBut` are Sqrat overloads
-	// (`clear_0`/`clear_1`, `clearAllBut_1`). Arguments are read leniently.
-	let clear = |t: &mut TileHandle, vm: &SQVM, args: Variadic<Retained>| clear_details(t, vm, &args.0, false);
-	let clear_all_but = |t: &mut TileHandle, vm: &SQVM, args: Variadic<Retained>| clear_details(t, vm, &args.0, true);
+	// type bits, `clearAllBut(mask)` those with none; `clearAndFade(mask)` removes like
+	// `clear(mask)` (the fade is visual). `clear` and `clearAllBut` are Sqrat overloads
+	// (`clear_0`/`clear_1`, `clearAllBut_1`).
+	let clear = |t: &mut TileHandle, mask: i64| clear_details(t, Clear::Matching(mask));
 	b = b
-		.method(&overload_key("clear", 0), clear)
+		.method(&overload_key("clear", 0), |t: &mut TileHandle| clear_details(t, Clear::All))
 		.method(&overload_key("clear", 1), clear)
 		.native_method("clear", {
 			let overload = Overload::new("clear");
 			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
 		})
 		.method("clearAndFade", clear)
-		.method(&overload_key("clearAllBut", 1), clear_all_but)
+		.method(&overload_key("clearAllBut", 1), |t: &mut TileHandle, mask: i64| clear_details(t, Clear::AllBut(mask)))
 		.native_method("clearAllBut", {
 			let overload = Overload::new("clearAllBut");
 			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
@@ -1614,28 +1574,13 @@ fn hint_brush(t: &TileHandle, brush: &str) {
 	sprites.hint(&sprites.texture_of(brush));
 }
 
-/// A detail from `spawnDetail`'s leniently read arguments (a missing or mistyped
-/// argument keeps the default).
-fn detail_args(vm: &SQVM, brush: &str, z: &Retained, flags: &Retained, flipped: &Retained) -> DetailData {
-	let int = |arg: &Retained| arg.0.get_value::<i64>(vm);
-	let mut data = DetailData {
-		brush: brush.into(),
-		..DetailData::default()
-	};
-	data.z_level = int(z).unwrap_or(data.z_level);
-	data.flags = int(flags).unwrap_or(data.flags);
-	data.flipped = flipped.0.get_value::<bool>(vm).unwrap_or(false);
-	data
+/// A detail from `spawnDetail`'s arguments.
+fn detail_args(brush: &str, z: i64, flags: i64, flipped: bool) -> DetailData {
+	DetailData { brush: brush.into(), z_level: z, flags, flipped, ..DetailData::default() }
 }
 
-/// `clear`/`clearAllBut`: remove the tile's details selected by the optional mask.
-fn clear_details(t: &TileHandle, vm: &SQVM, args: &[Retained], all_but: bool) {
-	let mask = args.first().and_then(|a| a.0.get_value::<i64>(vm));
-	let which = match (mask, all_but) {
-		(None, _) => Clear::All,
-		(Some(mask), false) => Clear::Matching(mask),
-		(Some(mask), true) => Clear::AllBut(mask),
-	};
+/// `clear`/`clearAllBut`: remove the tile's details `which` selects.
+fn clear_details(t: &TileHandle, which: Clear) {
 	let mut g = t.grid.borrow_mut();
 	let mut removed = Vec::new();
 	world_detail::clear(&mut g.tiles[t.id].details, which, |id| removed.push(id));

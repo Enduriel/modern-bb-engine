@@ -69,39 +69,40 @@ impl SQVM {
 		Ok(value)
 	}
 
-	/// Read a native's integer argument the way the original's Sqrat bindings do: an
-	/// integer as-is, a float truncated, and **any other value (null, bool, string,
-	/// table, …) as `0`, without raising**.
-	///
-	/// BB script passes floats where a native wants an integer (a loop variable seeded
-	/// from `_rect.Y + _rect.H * 0.2` stays a float across `++`), and it passes
-	/// non-numbers too: vanilla's loot tooltip calls `Tactical.getEntityByID(null)`.
-	/// The original's `Var<int>` (disassembled, e.g. the `getEntityByID` thunk at
-	/// `0x4d8360`) inlines `sq_getinteger` and ignores its failure, so a non-number
-	/// leaves the C++ local uninitialised: the native runs with stack garbage (in most
-	/// thunks the VM pointer's bits; probed: `Math.abs(null)`, `Math.rand(true, true)`
-	/// and `Math.min("5", "5")` all return the same 40976472, `getEntityByID(null)`
-	/// returns null). No original native that goes through Sqrat raises on it. `0` is
-	/// our deterministic stand-in (listed in docs/differences.md: the garbage can't be
-	/// reproduced). The width stays 64-bit.
-	pub(crate) fn get_int_lenient(&self, idx: i64) -> i64 {
+	/// A native's integer argument: only an integer. (The original's Sqrat bindings took
+	/// any value; see `docs/differences.md`.)
+	pub(crate) fn strict_int(&self, idx: i64) -> Result<i64, String> {
 		match self.stack_number(idx) {
-			Some(StackNumber::Integer(n)) => n,
-			Some(StackNumber::Float(f)) => f as i64,
-			None => 0,
+			Some(StackNumber::Integer(n)) => Ok(n),
+			_ => Err(self.wrong_type(idx, "integer")),
 		}
 	}
 
-	/// Read a native's float argument the way the original's Sqrat bindings do: a
-	/// float as-is, an integer widened, and any other value as `0.0` without raising
-	/// (the original reads uninitialised memory there, typically a pointer's bits as a
-	/// tiny f32). The float counterpart to [`get_int_lenient`](Self::get_int_lenient).
-	pub(crate) fn get_float_lenient(&self, idx: i64) -> f64 {
+	/// A native's float argument: a float, or an integer widened (which loses nothing).
+	pub(crate) fn strict_number(&self, idx: i64) -> Result<f64, String> {
 		match self.stack_number(idx) {
-			Some(StackNumber::Float(f)) => f,
-			Some(StackNumber::Integer(n)) => n as f64,
-			None => 0.0,
+			Some(StackNumber::Float(f)) => Ok(f),
+			Some(StackNumber::Integer(n)) => Ok(n as f64),
+			None => Err(self.wrong_type(idx, "integer|float")),
 		}
+	}
+
+	/// The error for a value of the wrong type at `idx`, in the words of the VM's own
+	/// parameter check.
+	pub(crate) fn wrong_type(&self, idx: i64, expected: &str) -> String {
+		if idx > 0 {
+			let got = format!("{:?}", self.get_type(idx)).to_lowercase();
+			format!("parameter {} has an invalid type '{got}' ; expected: '{expected}'", idx - 1)
+		} else {
+			self.wrong_value(idx, expected)
+		}
+	}
+
+	/// The error for a value (not a parameter, e.g. one written to a property) of the wrong
+	/// type at `idx`.
+	pub(crate) fn wrong_value(&self, idx: i64, expected: &str) -> String {
+		let got = format!("{:?}", self.get_type(idx)).to_lowercase();
+		format!("the value has an invalid type '{got}' ; expected: '{expected}'")
 	}
 
 	/// The integer or float at `idx`, read from the stack once (a native's numeric

@@ -18,9 +18,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable};
+use squirrel::{ClassBuilder, Native, Number, SQVM, SqArray, SqClass, SqStrongRef, SqTable};
+use crate::native::tactical_grid::TileHandle;
 
-use crate::native::tactical_entities::{Units, unit_identity};
+use crate::native::entity_arg::{Actor, Skill};
+use crate::native::tactical_entities::Units;
 use crate::native::tactical_grid::{Grid, TacticalGrid};
 use crate::scene::tactical::SceneOverlayIcon;
 
@@ -169,26 +171,26 @@ fn clear_highlights(st: &mut State) {
 
 fn build_class(vm: &mut SQVM) -> SqClass<Handle> {
 	ClassBuilder::<Handle>::new("TacticalHighlighter")
-		.method("highlightZoneOfControl", |h: &mut Handle, vm: &SQVM, allied: Retained| {
+		.method("highlightZoneOfControl", |h: &mut Handle, allied: SqArray| {
 			let mut st = h.0.borrow_mut();
-			if zones::highlight(&st.grid, &st.units, vm, &allied.0) {
+			if zones::highlight(&st.grid, &st.units, &allied) {
 				st.dirty = true;
 			}
 		})
-		.method("highlightRangeOfSkill", |h: &mut Handle, vm: &SQVM, skill: Retained, actor: Retained| -> Result<(), String> {
+		.method("highlightRangeOfSkill", |h: &mut Handle, vm: &SQVM, skill: Skill, actor: Actor| -> Result<(), String> {
 			let (grid, units) = {
 				let st = h.0.borrow();
 				(st.grid.clone(), st.units.clone())
 			};
-			let origin = units.info(unit_identity(vm, &actor.0)).and_then(|u| u.tile);
+			let origin = units.info(actor.identity).and_then(|u| u.tile);
 			if let Some(origin) = origin {
-				if range::highlight(&grid, vm, &skill.0, origin)? {
+				if range::highlight(&grid, vm, &skill.value, origin)? {
 					h.0.borrow_mut().dirty = true;
 				}
 			}
 			Ok(())
 		})
-		.method("addOverlayIcon", |h: &mut Handle, brush: String, _tile: Retained, x: Number, y: Number| {
+		.method("addOverlayIcon", |h: &mut Handle, brush: String, _tile: Native<TileHandle>, x: Number, y: Number| {
 			h.0.borrow_mut().icons.add(brush, (x.0 as f32, y.0 as f32));
 		})
 		.method("clearOverlayIcons", |h: &mut Handle, vm: &SQVM| {

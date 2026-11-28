@@ -135,6 +135,29 @@ impl SqStrongRef {
 		unsafe { crate::SqObject::from_raw(self.obj) }.identity()
 	}
 
+	/// The referenced object's type.
+	pub fn kind(&self) -> crate::SqObjectType {
+		crate::SqObjectType::try_from(self.obj._type).unwrap_or(crate::SqObjectType::Null)
+	}
+
+	/// Whether the referenced object is an instance of `class` or of a class derived from
+	/// it (the script's `instanceof`). False when it isn't an instance or `class` isn't a
+	/// class.
+	pub fn is_instance_of(&self, vm: &SQVM, class: &SqStrongRef) -> bool {
+		self.debug_check_vm(vm);
+		if self.kind() != crate::SqObjectType::Instance || class.kind() != crate::SqObjectType::Class {
+			return false;
+		}
+		let ptr = vm.as_ptr();
+		unsafe {
+			squirrel_sys::sq_pushobject(ptr, class.obj); // [class]
+			squirrel_sys::sq_pushobject(ptr, self.obj); // [class, instance]
+			let is = squirrel_sys::sq_instanceof(ptr) == 1;
+			squirrel_sys::sq_pop(ptr, 2);
+			is
+		}
+	}
+
 	/// Materialize a borrowed [`SqTable`] handle for this reference's object, or
 	/// `None` if it is not a table. The handle takes its own addref, so it is
 	/// independent of `self` (and lives for the `vm` borrow). `vm` must be the VM

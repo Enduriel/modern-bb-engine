@@ -20,8 +20,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use roster_id::roster_id;
-use squirrel::{ClassBuilder, IdentityMap, Number, Retained, SQVM, SqArray, SqClass, SqStrongRef, SqTable, Variadic};
+use roster_id::RosterId;
+use squirrel::{ClassBuilder, IdentityMap, Number, SQVM, SqArray, SqClass, SqStrongRef, SqTable};
 
 use super::inject::{Natives, inject_natives};
 use super::overload::{make_dispatcher, overload_key, single_overload};
@@ -43,6 +43,8 @@ use crate::native::spin::Spin;
 use crate::native::sprite_anim::Anim;
 use crate::native::sprite_class::{self, Flag, Kind, Num, SpriteHandle, SpriteState};
 use crate::native::sprite_color::{SpriteColor, real_time};
+use crate::native::entity_arg::{RosterUnit, TacticalEntity};
+use crate::native::vec::{Position, TileCoords};
 use crate::native::{EntityIds, Sprites};
 
 /// The player company roster's id (real faction/settlement roster ids are >= 0).
@@ -492,7 +494,7 @@ fn build_sprite_class(vm: &mut SQVM, sprites: &Sprites, moving: &Moving<i64>) ->
 		)
 		.method(
 			"setRenderCallbackEnabled",
-			|_s: &mut UnitSpriteData, _a: Variadic<Retained>| crate::native::stubs::note("Battle unit sprite.setRenderCallbackEnabled"),
+			|_s: &mut UnitSpriteData, _on: bool| crate::native::stubs::note("Battle unit sprite.setRenderCallbackEnabled"),
 		)
 		.build(vm)
 }
@@ -549,19 +551,31 @@ fn build_roster_class(
 				Ok(entity)
 			},
 		)
-		.method("add", move |r: &mut RosterData, entity: Retained| {
-			m_add
-				.borrow_mut()
-				.rosters
-				.entry(r.id)
-				.or_default()
-				.push(entity.0);
+		// add/remove take any unit this host made, of whatever class: vanilla takes a
+		// brother's `player_corpse_stub` (no actor) back out of the casualty roster when
+		// he survives the battle (tactical_state's gatherBrothers).
+		// The roster holds the unit itself, also when a script hands in a `WeakTableRef`
+		// to it; one whose unit is gone adds and removes nobody.
+		.method("add", move |r: &mut RosterData, vm: &SQVM, entity: RosterUnit| -> Result<(), String> {
+			let Some(unit) = entity.table else { return Ok(()) };
+			let mut m = m_add.borrow_mut();
+			if m.record(unit.identity()).is_none() {
+				RosterUnit::not_a_unit(vm, &unit)?;
+			}
+			m.rosters.entry(r.id).or_default().push(unit);
+			Ok(())
 		})
-		.method("remove", move |r: &mut RosterData, entity: Retained| {
-			let id = entity.0.identity();
-			if let Some(v) = m_remove.borrow_mut().rosters.get_mut(&r.id) {
+		.method("remove", move |r: &mut RosterData, vm: &SQVM, entity: RosterUnit| -> Result<(), String> {
+			let Some(unit) = entity.table else { return Ok(()) };
+			let mut m = m_remove.borrow_mut();
+			if m.record(unit.identity()).is_none() {
+				RosterUnit::not_a_unit(vm, &unit)?;
+			}
+			let id = unit.identity();
+			if let Some(v) = m.rosters.get_mut(&r.id) {
 				v.retain(|e| e.identity() != id);
 			}
+			Ok(())
 		})
 		.method("clear", move |r: &mut RosterData| {
 			if let Some(v) = m_clear.borrow_mut().rosters.get_mut(&r.id) {
@@ -578,16 +592,7 @@ pub(crate) struct UnitInfo {
 	pub tile: Option<usize>,
 }
 
-/// The identity a native should look a unit up by: the value's own, or, for a
-/// `WeakTableRef` (how AI code holds units), the referenced table's. The original's
-/// natives resolve their argument through its `CppInstance`, which a `WeakTableRef`
-/// forwards to the table the same way.
-pub(crate) fn unit_identity(vm: &SQVM, value: &SqStrongRef) -> i64 {
-	value
-		.get_member::<SqStrongRef>(vm, "WeakTable")
-		.filter(|t| t.as_table(vm).is_some())
-		.map_or_else(|| value.identity(), |t| t.identity())
-}
+pub(crate) use crate::native::entity_arg::unit_identity;
 
 /// What the navigator does to units: look them up, move them between tiles, discover
 /// them. (A handle on the entity host's records; no borrow outlives a call.)
@@ -802,7 +807,7 @@ impl TacticalEntities {
 		// returns an inert sprite, which no script reads.
 		let create_overlay = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, _a: Variadic<Retained>| -> Option<SqStrongRef> {
+			vm.make_closure(move |vm: &SQVM| -> Option<SqStrongRef> {
 				if let Some(rec) = m.borrow_mut().record_mut(vm.this_identity()) {
 					rec.overlay.get_or_insert_with(Default::default);
 				}
@@ -822,11 +827,10 @@ impl TacticalEntities {
 			})
 		};
 		// setOverlayIcons(brushes): the icons over a unit's bars (`0x4b42f0`); nothing
-		// without bars or for anything but an array.
+		// without bars.
 		let set_overlay_icons = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, icons: Retained| {
-				let Some(icons) = icons.0.get_value::<SqArray>(vm) else { return };
+			vm.make_closure(move |vm: &SQVM, icons: SqArray| {
 				let icons: Vec<String> = (0..icons.len()).filter_map(|i| icons.get::<String>(i)).collect();
 				if let Some(rec) = m.borrow_mut().record_mut(vm.this_identity()) {
 					if let Some(overlay) = rec.overlay.as_mut() {
@@ -881,9 +885,7 @@ impl TacticalEntities {
 		};
 		let insert_sprite = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, name: String, Variadic(_rest): Variadic<Retained>| {
-				new_sprite(&m, vm, name, true)
-			})
+			vm.make_closure(move |vm: &SQVM, name: String| new_sprite(&m, vm, name, true))
 		};
 		let remove_sprite = {
 			let m = self.machine.clone();
@@ -991,8 +993,8 @@ impl TacticalEntities {
 		};
 		let set_sprite_offset = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, name: &str, offset: Retained| -> Result<(), String> {
-				let xy = crate::native::vec::position(vm, &offset.0, "setSpriteOffset")?;
+			vm.make_closure(move |vm: &SQVM, name: &str, Position(x, y): Position| -> Result<(), String> {
+				let xy = (x, y);
 				let (handle, class) = {
 					let m = m.borrow();
 					(m.record(vm.this_identity()).and_then(|r| r.sprites.get(&name).cloned()), m.sprite_class.clone())
@@ -1033,8 +1035,7 @@ impl TacticalEntities {
 		};
 		let set_pos = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, pos: Retained| -> Result<(), String> {
-				let (x, y) = crate::native::vec::position(vm, &pos.0, "setPos")?;
+			vm.make_closure(move |vm: &SQVM, Position(x, y): Position| -> Result<(), String> {
 				// Relative to the unit's tile, as the original's (see `pos_origin`): undead
 				// rise from (0, -200) to (0, 0) under their tile.
 				let mut m = m.borrow_mut();
@@ -1118,9 +1119,7 @@ impl TacticalEntities {
 		};
 		let get_roster = {
 			let mint = mint_roster.clone();
-			vm.make_closure(move |vm: &SQVM, id: Retained| -> Result<Option<SqStrongRef>, String> {
-				Ok(mint(vm, roster_id(vm, "getRoster", &id)?))
-			})
+			vm.make_closure(move |vm: &SQVM, RosterId(id): RosterId| mint(vm, id))
 		};
 		let get_player_roster = {
 			let mint = mint_roster.clone();
@@ -1159,17 +1158,15 @@ impl TacticalEntities {
 		let create_roster = {
 			let m = self.machine.clone();
 			let mint = mint_roster.clone();
-			vm.make_closure(move |vm: &SQVM, id: Retained| -> Result<Option<SqStrongRef>, String> {
-				let id = roster_id(vm, "createRoster", &id)?;
+			vm.make_closure(move |vm: &SQVM, RosterId(id): RosterId| {
 				m.borrow_mut().rosters.entry(id).or_default();
-				Ok(mint(vm, id))
+				mint(vm, id)
 			})
 		};
 		let delete_roster = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, id: Retained| -> Result<(), String> {
-				m.borrow_mut().rosters.remove(&roster_id(vm, "deleteRoster", &id)?);
-				Ok(())
+			vm.make_closure(move |RosterId(id): RosterId| {
+				m.borrow_mut().rosters.remove(&id);
 			})
 		};
 
@@ -1178,7 +1175,9 @@ impl TacticalEntities {
 		// becomes invalid).
 		let get_entity_by_id = {
 			let m = self.machine.clone();
-			vm.make_closure(move |id: i64| -> Option<SqStrongRef> {
+			// Vanilla's found-loot tooltip asks for the entity of a null id: none.
+			vm.make_closure(move |id: Option<i64>| -> Option<SqStrongRef> {
+				let id = id?;
 				let machine = m.borrow();
 				let unit = machine.units.iter().find(|u| u.id == id && !u.dead)?;
 				// On the battle map (spawned or added): the scene knows it.
@@ -1198,7 +1197,7 @@ impl TacticalEntities {
 		// probed in the original, 2026-10-13; see `placement`).
 		let add_entity_to_map = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, entity: Retained, q: i64, r: i64| placement::add_to_map(&m, vm, &entity.0, q, r))
+			vm.make_closure(move |vm: &SQVM, entity: TacticalEntity, q: i64, r: i64| placement::add_to_map(&m, vm, &entity, q, r))
 		};
 		let spawn_tile = |m: &Rc<RefCell<TacticalMachine>>, q: i64, r: i64| -> Result<usize, String> {
 			let grid = m.borrow().grid.clone().ok_or("spawnEntity: no battle map")?;
@@ -1212,8 +1211,7 @@ impl TacticalEntities {
 		});
 		let spawn_2 = {
 			let m = self.machine.clone();
-			vm.make_closure(move |vm: &SQVM, path: String, coords: Retained| -> Result<Option<SqStrongRef>, String> {
-				let (q, r) = crate::native::vec::tile_coords(vm, &coords.0, "spawnEntity")?;
+			vm.make_closure(move |vm: &SQVM, path: String, TileCoords(q, r): TileCoords| -> Result<Option<SqStrongRef>, String> {
 				placement::spawn_at(&m, vm, &path, spawn_tile(&m, q, r)?, 0)
 			})
 		};

@@ -28,7 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable};
+use squirrel::{FromArg, ClassBuilder, Native, Number, SQVM, SqClass, SqStrongRef, SqTable};
 
 /// One recorded SQ→JS call: what the SQ side asked the UI to do.
 #[derive(Clone)]
@@ -174,6 +174,25 @@ fn disconnect_handle(vm: &SQVM, h: &JsHandle) {
 	}
 }
 
+/// The data of `JSHandle.asyncCall`/`call`: plain data, what the UI's JSON can hold, at
+/// every depth (`SqStrongRef::plain_data_problem`): `null`, numbers, bools, strings, and
+/// tables with string keys and arrays of those. Anything else is an error naming where it
+/// is (`parameter 2: data.items[3].icon is a function`). The original sends a function,
+/// instance or weakref given as the data as `undefined`, leaves a table entry holding one
+/// out, drops a table's non-string keys, and crashes on one in an array (all probed in the
+/// original), all without an error.
+struct UiData(SqStrongRef);
+
+impl FromArg for UiData {
+	const MASK: &'static str = "o|n|b|s|t|a";
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		match value.plain_data_problem(vm, "data") {
+			None => Ok(UiData(value)),
+			Some(problem) => Err(problem),
+		}
+	}
+}
+
 impl UiBridge {
 	/// A fresh bridge with an empty registry + log.
 	pub fn new() -> Self {
@@ -186,12 +205,12 @@ impl UiBridge {
 	/// `registrationFinished` is implicitly already done — `UI.connect` never blocks.
 	pub fn install(&self, vm: &mut SQVM) {
 		// The recording JSHandle class. asyncCall/call append to the log; the data
-		// arg is captured as a retained ref (any type, incl. null). connectToModule
+		// arg is captured as a retained ref (see `UiData`). connectToModule
 		// records the sub-object and mints a child handle carrying the module id.
 		let class = ClassBuilder::<JsHandle>::new("JSHandle")
 			.method(
 				"asyncCall",
-				|h: &mut JsHandle, vm: &SQVM, method: String, data: Retained| {
+				|h: &mut JsHandle, vm: &SQVM, method: String, data: UiData| {
 					let frontend =
 						h.state
 							.borrow_mut()
@@ -204,7 +223,7 @@ impl UiBridge {
 			)
 			.method(
 				"call",
-				|h: &mut JsHandle, vm: &SQVM, method: String, data: Retained| {
+				|h: &mut JsHandle, vm: &SQVM, method: String, data: UiData| {
 					// The same native as `asyncCall` in the original; the log keeps which
 					// one a script used.
 					let frontend =
@@ -220,10 +239,10 @@ impl UiBridge {
 			.method("disconnect", |h: &mut JsHandle, vm: &SQVM| disconnect_handle(vm, h))
 			.method(
 				"connectToModule",
-				|h: &mut JsHandle, vm: &SQVM, module_id: String, obj: Retained| -> SqStrongRef {
+				|h: &mut JsHandle, vm: &SQVM, module_id: String, obj: SqTable| -> SqStrongRef {
 					let (id, frontend, class) = {
 						let mut st = h.state.borrow_mut();
-						let (id, frontend) = st.connect(&h.screen, Some(&module_id), obj.0);
+						let (id, frontend) = st.connect(&h.screen, Some(&module_id), obj.to_strong());
 						(
 							id,
 							frontend,
@@ -252,8 +271,8 @@ impl UiBridge {
 			let state = self.state.clone();
 			let class = class.clone();
 			vm.make_closure(
-				move |vm: &SQVM, screen: String, obj: Retained| -> SqStrongRef {
-					let (id, frontend) = state.borrow_mut().connect(&screen, None, obj.0);
+				move |vm: &SQVM, screen: String, obj: SqTable| -> SqStrongRef {
+					let (id, frontend) = state.borrow_mut().connect(&screen, None, obj.to_strong());
 					let handle = class.instantiate(
 						vm,
 						JsHandle {

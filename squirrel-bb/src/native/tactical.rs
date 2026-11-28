@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqStrongRef, SqTable, Variadic};
+use squirrel::{ClassBuilder, Native, Number, SQVM, SqStrongRef, SqTable};
 
 use super::world_clouds::{CloudCover, Clouds, MapSpan};
 use crate::enums::AmbientLightingPreset;
@@ -200,11 +200,7 @@ pub(crate) fn install(vm: &mut SQVM, engine_rng: &super::EngineRng, crt: &super:
 	let light: TacticalLight = Rc::new(std::cell::Cell::new((0xffff_ffff, 1.0)));
 	let set_color = {
 		let light = light.clone();
-		vm.make_closure(move |vm: &SQVM, color: Retained| -> Result<(), String> {
-			let argb = super::color::color_argb(vm, &color.0).ok_or("setAmbientLightingColor: not a color")?;
-			light.set((argb, light.get().1));
-			Ok(())
-		})
+		vm.make_closure(move |color: Native<super::color::Color>| light.set((color.0.argb, light.get().1)))
 	};
 	let set_saturation = {
 		let light = light.clone();
@@ -221,8 +217,8 @@ pub(crate) fn install(vm: &mut SQVM, engine_rng: &super::EngineRng, crt: &super:
 	let clouds: Clouds = Rc::new(RefCell::new(CloudCover::new(engine_rng.clone())));
 	let build_cloud_cover = {
 		let clouds = clouds.clone();
-		vm.make_closure(move |vm: &SQVM, settings: Retained| -> Result<(), String> {
-			let settings = super::world::cloud_settings(vm, &settings.0);
+		vm.make_closure(move |vm: &SQVM, settings: SqTable| -> Result<(), String> {
+			let settings = super::world::cloud_settings(vm, &settings);
 			match battle_span(vm)? {
 				Some(span) => clouds.borrow_mut().build(settings, span),
 				None => clouds.borrow_mut().clear(),
@@ -232,7 +228,7 @@ pub(crate) fn install(vm: &mut SQVM, engine_rng: &super::EngineRng, crt: &super:
 	};
 	let clear = {
 		let clouds = clouds.clone();
-		vm.make_closure(move |Variadic(_a): Variadic<Retained>| clouds.borrow_mut().clear())
+		vm.make_closure(move || clouds.borrow_mut().clear())
 	};
 	for (name, f) in [
 		("setAmbientLightingColor", set_color),

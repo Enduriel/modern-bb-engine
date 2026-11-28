@@ -74,7 +74,7 @@ fn rejects_wrong_argument_types() {
 }
 
 #[test]
-fn numeric_property_setter_reads_a_non_number_as_zero() {
+fn numeric_property_setter_takes_only_numbers() {
 	// Sqrat's property setters read the value through the same `Var<T>` as native
 	// arguments: a non-number writes 0 instead of raising.
 	let mut vm = SQVM::new(1024);
@@ -88,15 +88,14 @@ fn numeric_property_setter_reads_a_non_number_as_zero() {
 		local p = makePoint(3.0);
 		p.X = 2;
 		assert(p.X == 2.0);
-		p.X = null;
-		assert(p.X == 0.0);
-		p.X = 5.0;
-		p.X = "7";
-		assert(p.X == 0.0);
+		function err(f) { try { f(); } catch (e) { return e; } return null; }
+		assert(err(@() p.X = null) == "property 'X': the value has an invalid type 'null' ; expected: 'integer|float'");
+		assert(err(@() p.X = "7") == "property 'X': the value has an invalid type 'string' ; expected: 'integer|float'");
+		assert(p.X == 2.0);
 		"#,
-		"lenient_setter",
+		"strict_setter",
 	)
-	.expect("a non-number property write reads as zero");
+	.expect("a float property takes numbers only");
 }
 
 #[test]
@@ -127,8 +126,11 @@ fn native_arg_rejects_a_different_native_class() {
 
 	// A `B` passes the `x` (instance) mask but fails the TypeId check inside
 	// `Native::<A>::from_sq`, so the call errors instead of misreading memory.
-	vm.run_script("takeA(makeB());", "wrong_class")
-		.expect_err("a B is not an A");
+	let error = vm.run_script("takeA(makeB());", "wrong_class").expect_err("a B is not an A");
+	assert!(error.contains("parameter 1 has an invalid type 'B' ; expected: 'A'"), "{error}");
+	// A script class's instance passes the mask too, and is named as one.
+	let error = vm.run_script("class S {}; takeA(S());", "script_instance").expect_err("an S is not an A");
+	assert!(error.contains("parameter 1 has an invalid type 'instance' ; expected: 'A'"), "{error}");
 	// A correct A still works afterward (the VM stayed usable).
 	vm.run_script("assert(takeA(makeA()) == 1);", "right_class")
 		.expect("an A is accepted");
@@ -410,11 +412,13 @@ fn direct_property_route_behaves_as_the_metamethods() {
 		assert(p.X == 6.0);
 		n.Name = "abc";
 		assert(n.Name == "abc" && n.Len == 3);
-		n.N = 2.7;               // lenient, as Sqrat: truncated
+		n.N = 2;
+		assert(n.N == 2);
+		assert(err(@() n.N = 2.7) == "property 'N': the value has an invalid type 'float' ; expected: 'integer'");
 		assert(n.N == 2);
 
 		// What the setter can't take raises its own error.
-		assert(err(@() n.Name = 5) == "value has the wrong type for this property");
+		assert(err(@() n.Name = 5) == "property 'Name': the value has an invalid type 'integer' ; expected: 'string'");
 		assert(n.Name == "abc");
 		// A read-only property and a missing one: Squirrel's "does not exist".
 		assert(err(@() n.Len = 1) == "the index 'Len' does not exist");

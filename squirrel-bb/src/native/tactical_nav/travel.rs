@@ -30,7 +30,8 @@ use squirrel::{SQVM, SqStrongRef};
 
 use super::NavState;
 use super::hop::{self, Hop, Phase};
-use crate::native::tactical_entities::{Units, unit_identity};
+use crate::native::entity_arg::Actor;
+use crate::native::tactical_entities::Units;
 use crate::native::tactical_grid::{self, Grid};
 
 /// The player's faction (whose view decides whether a move animates).
@@ -125,8 +126,8 @@ fn is_alive(vm: &SQVM, mover: &SqStrongRef) -> bool {
 }
 
 /// `travel(entity, ...)`.
-pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &SqStrongRef) -> Result<bool, String> {
-	let identity = unit_identity(vm, entity);
+pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> Result<bool, String> {
+	let identity = entity.identity;
 	let units = nav.borrow().units.clone();
 	units.cancel_shake(vm, identity);
 	if nav.borrow().travel.is_some() {

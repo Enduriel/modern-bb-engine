@@ -15,10 +15,10 @@
 
 mod arg;
 mod forward;
+mod from_arg;
 mod into_fn;
 mod number;
 mod ret;
-mod sqrat_args;
 mod strong_ref;
 mod this;
 mod variadic;
@@ -27,8 +27,8 @@ mod variadic;
 mod tests;
 
 pub use forward::{ForwardArgs, Forwarded, MemberKey, StackArg, StackArgs};
-pub use number::{DynNumber, Number};
-pub use sqrat_args::{Stringified, Truthy};
+pub use from_arg::FromArg;
+pub use number::{DynNumber, Number, Truncating};
 pub use strong_ref::{Retained, SqStrongRef};
 pub use this::This;
 pub use variadic::Variadic;
@@ -74,6 +74,12 @@ pub trait SqFunction {
 	/// `.`, …) and `|` for unions.
 	fn typemask(&self) -> Option<&str> {
 		None
+	}
+
+	/// The Rust types of the parameters after `this`, by name (a variadic tail as
+	/// `...T`), for diagnostics. Empty when unknown.
+	fn arg_types(&self) -> &[String] {
+		&[]
 	}
 
 	/// What the profiler calls this function: by default its type's name.

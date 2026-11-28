@@ -20,9 +20,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqArray, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqArray, SqStrongRef, SqTable};
+use crate::native::vec::Position;
 
-use super::{EntityMachine, vec_xy};
+use super::EntityMachine;
 use crate::native::world_query;
 
 type Machine = Rc<RefCell<EntityMachine>>;
@@ -149,14 +150,13 @@ pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrong
 		let m = m.clone();
 		vm.make_closure(
 			move |vm: &SQVM,
-			      pos: Retained,
+			      Position(x, y): Position,
 			      brush: &str,
 			      scale: Number,
 			      stay: Number,
 			      visibility: Number,
 			      kind: Number|
 			      -> Result<(), String> {
-				let (x, y) = vec_xy(vm, &pos.0, "spawnFootprint")?;
 				let now = virtual_time(vm);
 				let (view, _) = view_of(&m);
 				let mut machine = m.borrow_mut();
@@ -184,8 +184,7 @@ pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrong
 	};
 	let all_at_pos = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, pos: Retained, count: Number| -> Result<SqStrongRef, String> {
-			let (x, y) = vec_xy(vm, &pos.0, "getAllFootprintsAtPos")?;
+		vm.make_closure(move |vm: &SQVM, Position(x, y): Position, count: Number| -> Result<SqStrongRef, String> {
 			let now = virtual_time(vm);
 			let (view, vision) = view_of(&m);
 			let found = {
@@ -202,10 +201,7 @@ pub(super) fn world_methods(m: &Machine, vm: &mut SQVM) -> Vec<(String, SqStrong
 			Ok(out.to_strong())
 		})
 	};
-	let direction8_from_to = vm.make_closure(|vm: &SQVM, from: Retained, to: Retained| -> Result<i64, String> {
-		let native = "getDirection8FromTo";
-		Ok(world_query::direction8(vec_xy(vm, &from.0, native)?, vec_xy(vm, &to.0, native)?))
-	});
+	let direction8_from_to = vm.make_closure(|from: Position, to: Position| world_query::direction8((from.0, from.1), (to.0, to.1)));
 	vec![
 		("spawnFootprint".to_string(), spawn),
 		("getAllFootprintsAtPos".to_string(), all_at_pos),

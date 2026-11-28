@@ -22,12 +22,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef};
+use squirrel::{SQVM, SqStrongRef};
 
 use super::NavState;
 use super::hop::{self, Hop, Phase};
 use super::travel::{movement_finish, movement_start, seen_by_player, tile};
-use crate::native::tactical_entities::unit_identity;
+use crate::native::entity_arg::Actor;
 use crate::native::tactical_grid;
 
 /// A teleport in progress.
@@ -64,28 +64,23 @@ impl Teleport {
 	}
 }
 
-fn is_null(vm: &SQVM, value: &SqStrongRef) -> bool {
-	matches!(value.get_value::<Option<i64>>(vm), Some(None))
+/// `teleport(entity, tile, onDone, tag, fades[, speed])`: `onDone` is a function or null,
+/// `tag` any value handed to it.
+pub(super) struct TeleportArgs {
+	pub entity: Actor,
+	pub dest: usize,
+	pub on_done: Option<SqStrongRef>,
+	pub tag: SqStrongRef,
+	pub fades: bool,
+	pub speed: f32,
 }
 
-/// `teleport(...)` with its 5 or 6 arguments.
-pub(super) fn teleport(nav: &Rc<RefCell<NavState>>, vm: &SQVM, args: &[Retained]) -> Result<bool, String> {
-	if args.len() != 5 && args.len() != 6 {
-		return Err("teleport: wrong number of parameters".to_string());
-	}
-	let speed = match args.get(5) {
-		Some(s) => s.0.get_value::<Number>(vm).ok_or("teleport: expected a speed")?.0 as f32,
-		None => 1.0,
-	};
+pub(super) fn teleport(nav: &Rc<RefCell<NavState>>, vm: &SQVM, args: TeleportArgs) -> Result<bool, String> {
 	if nav.borrow().travel.is_some() {
 		return Ok(false);
 	}
-	let grid = nav.borrow().grid.clone();
-	let identity = unit_identity(vm, &args[0].0);
-	let dest = tactical_grid::tile_id_of(&grid, vm, &args[1].0).ok_or("teleport: expected a tile")?;
-	let callback = (!is_null(vm, &args[2].0)).then(|| (args[2].0.clone(), args[3].0.clone()));
-	let fades = args[4].0.get_value::<bool>(vm).unwrap_or(false);
-	start(nav, vm, identity, dest, callback, speed, fades)
+	let callback = args.on_done.map(|f| (f, args.tag));
+	start(nav, vm, args.entity.identity, args.dest, callback, args.speed, args.fades)
 }
 
 /// Teleport unit `identity` to tile `dest` (`0x4ca7a0`), as `teleport` does once its
@@ -126,11 +121,16 @@ pub(super) fn start(
 	Ok(true)
 }
 
-/// `switchEntities(a, b, onDone, tag, speed)`.
-pub(super) fn switch_entities(nav: &Rc<RefCell<NavState>>, vm: &SQVM, args: &[Retained]) -> Result<bool, String> {
-	if args.len() != 5 {
-		return Err("switchEntities: wrong number of parameters".to_string());
-	}
+/// `switchEntities(a, b, onDone, tag, speed)`: `onDone` is a function or null, `tag` any
+/// value handed to it.
+pub(super) fn switch_entities(
+	nav: &Rc<RefCell<NavState>>,
+	vm: &SQVM,
+	(a, b): (&Actor, &Actor),
+	callback: Option<SqStrongRef>,
+	tag: SqStrongRef,
+	speed: f64,
+) -> Result<bool, String> {
 	let (grid, units) = {
 		let st = nav.borrow();
 		if st.travel.is_some() {
@@ -138,7 +138,7 @@ pub(super) fn switch_entities(nav: &Rc<RefCell<NavState>>, vm: &SQVM, args: &[Re
 		}
 		(st.grid.clone(), st.units.clone())
 	};
-	let (a, b) = (unit_identity(vm, &args[0].0), unit_identity(vm, &args[1].0));
+	let (a, b) = (a.identity, b.identity);
 	if a == b || nav.borrow().teleports.iter().any(|t| t.identity == a || t.identity == b) {
 		return Ok(false);
 	}
@@ -146,12 +146,10 @@ pub(super) fn switch_entities(nav: &Rc<RefCell<NavState>>, vm: &SQVM, args: &[Re
 	let (Some((ea, ta)), Some((eb, tb))) = (placed(a), placed(b)) else {
 		return Ok(false);
 	};
-	let callback = (!is_null(vm, &args[2].0)).then(|| args[2].0.clone());
-	let tag = args[3].0.clone();
 	// Both units' shakes end first (`0x4ca1e8`), as a teleport's does.
 	units.cancel_shake(vm, a);
 	units.cancel_shake(vm, b);
-	let speed = args[4].0.get_value::<Number>(vm).map_or(1.0, |n| n.0 as f32);
+	let speed = speed as f32;
 	let landed_with = callback.clone().map(|f| (f, tag.clone()));
 
 	movement_start(vm, &ea, tile(&grid, vm, ta)?, 0)?;

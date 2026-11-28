@@ -7,18 +7,18 @@
 //! original's format and a `u32` in this engine's own (see [`StrLen`]). Values are
 //! truncated to the written width, as a C++ cast would.
 //!
-//! The arguments convert as the original's Sqrat bindings convert them, never raising
-//! (disassembled 2026-10-20): a string parameter takes any value's `tostring()` text up
-//! to its first zero byte (`writeString(array)`, which mod_stronghold does, writes
-//! `"(array : 0x…)"`; null writes `"(null : 0x00000000)"`), a bool parameter any value's truth
-//! (`sq_tobool`), a number parameter a float truncated as a 32-bit integer and any other
-//! value as 0 (probed 2026-10-20: the original's stream writes 0 too).
+//! The arguments' types are checked, as every native's are, but for `writeString` and
+//! `writeBool`: they take any value as the original's Sqrat bindings convert it, with a
+//! warning in the log ([`lenient`](super::lenient); vanilla's flags save any value with
+//! `writeString`). A number parameter takes an integer, or a float truncated as a 32-bit
+//! integer (see [`int`]). The metadata's keys and strings take only strings.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, DynNumber, Number, Retained, SQVM, SqBytes, SqClass, SqStrongRef, Stringified, Truthy, Variadic};
+use squirrel::{ClassBuilder, DynNumber, Number, Retained, SQVM, SqBytes, SqClass, SqObjectType, SqStrongRef, Variadic};
 
+use super::lenient::{self, AnyBool, AnyText};
 pub(crate) use super::meta::Meta;
 use super::meta::local_date;
 
@@ -203,7 +203,7 @@ fn the_other_way<T: 'static>(b: ClassBuilder<T>, names: &[&str], what: &'static 
 }
 
 /// A string argument as text (the metadata keeps text).
-fn text(s: Stringified) -> String {
+fn text(s: SqBytes) -> String {
 	String::from_utf8_lossy(&s.0).into_owned()
 }
 
@@ -230,13 +230,13 @@ impl StreamClasses {
 			.method("getFileName", |m: &mut SharedMeta| m.borrow().file_name.clone())
 			.method("getCreationDate", |m: &mut SharedMeta| local_date(m.borrow().created))
 			.method("getModificationDate", |m: &mut SharedMeta| local_date(m.borrow().modified))
-			.method("hasData", |m: &mut SharedMeta, k: Stringified| m.borrow().has_data(&text(k)))
-			.method("getInt", |m: &mut SharedMeta, k: Stringified| m.borrow().get_int(&text(k)))
-			.method("setInt", |m: &mut SharedMeta, k: Stringified, v: DynNumber| m.borrow_mut().set_int(text(k), int(v)))
-			.method("getFloat", |m: &mut SharedMeta, k: Stringified| m.borrow().get_float(&text(k)))
-			.method("setFloat", |m: &mut SharedMeta, k: Stringified, v: Number| m.borrow_mut().set_float(text(k), v.0))
-			.method("getString", |m: &mut SharedMeta, k: Stringified| m.borrow().get_string(&text(k)))
-			.method("setString", |m: &mut SharedMeta, k: Stringified, v: Stringified| {
+			.method("hasData", |m: &mut SharedMeta, k: SqBytes| m.borrow().has_data(&text(k)))
+			.method("getInt", |m: &mut SharedMeta, k: SqBytes| m.borrow().get_int(&text(k)))
+			.method("setInt", |m: &mut SharedMeta, k: SqBytes, v: DynNumber| m.borrow_mut().set_int(text(k), int(v)))
+			.method("getFloat", |m: &mut SharedMeta, k: SqBytes| m.borrow().get_float(&text(k)))
+			.method("setFloat", |m: &mut SharedMeta, k: SqBytes, v: Number| m.borrow_mut().set_float(text(k), v.0))
+			.method("getString", |m: &mut SharedMeta, k: SqBytes| m.borrow().get_string(&text(k)))
+			.method("setString", |m: &mut SharedMeta, k: SqBytes, v: SqBytes| {
 				m.borrow_mut().set_string(text(k), text(v))
 			})
 			.build(vm);
@@ -249,8 +249,18 @@ impl StreamClasses {
 			.method("writeU32", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u32(int(v) as u32))
 			.method("writeI32", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u32(int(v) as i32 as u32))
 			.method("writeF32", |s: &mut OutStream, v: Number| s.writer.borrow_mut().f32(v.0 as f32))
-			.method("writeBool", |s: &mut OutStream, v: Truthy| s.writer.borrow_mut().bool(v.0))
-			.method("writeString", |s: &mut OutStream, v: Stringified| s.writer.borrow_mut().bytes(&v.0))
+			.method("writeBool", |s: &mut OutStream, v: AnyBool| {
+				if v.kind != SqObjectType::Bool {
+					lenient::warn("writeBool", v.kind, "a bool", &v.value.to_string());
+				}
+				s.writer.borrow_mut().bool(v.value)
+			})
+			.method("writeString", |s: &mut OutStream, v: AnyText| {
+				if v.kind != SqObjectType::String {
+					lenient::warn("writeString", v.kind, "a string", &format!("\"{}\"", String::from_utf8_lossy(&v.bytes)));
+				}
+				s.writer.borrow_mut().bytes(&v.bytes)
+			})
 			.method("getMetaData", |s: &mut OutStream, vm: &SQVM| -> SqStrongRef {
 				s.meta_class.instantiate(vm, s.meta.clone())
 			})

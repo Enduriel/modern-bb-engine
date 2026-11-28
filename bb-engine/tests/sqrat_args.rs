@@ -1,8 +1,11 @@
-//! Native arguments convert as the original's Sqrat bindings convert them, and
-//! `toHash` is the original's (both disassembled 2026-10-20):
-//! - a save stream's string parameter takes any value's `tostring()` text, its bool
-//!   parameter any value's truth: mod_stronghold writes an array with `writeString`
-//!   (`stronghold_enemy_faction.nut:131`), and its campaigns must still save and load;
+//! A save stream's arguments, and `toHash` as the original's (both disassembled
+//! 2026-10-20):
+//! - a save stream's string parameter takes any value's `tostring()` text and its bool
+//!   parameter any value's truth, as the original's Sqrat bindings do (vanilla's flags
+//!   save a value that isn't a number or bool with `writeString`; mod_stronghold 2.18.1
+//!   saved an array's address with it), with a warning; its integer writes take a float
+//!   as the original's do, cut to the width, and nothing else; the metadata takes only
+//!   strings;
 //! - `toHash` of a string is its content hash (Squirrel 3.0's, the same in every run),
 //!   of an integer or bool the value, of a float the value truncated as an `f32`.
 //!
@@ -73,7 +76,7 @@ fn to_hash_is_the_originals() {
 }
 
 #[test]
-fn a_stronghold_style_save_round_trips() {
+fn save_stream_arguments_convert_as_the_originals() {
 	let dir = Path::new(harness::STEAM_DATA_DIR);
 	if !dir.exists() {
 		bb_engine::harness::skip(format!("{} not present", dir.display()));
@@ -89,49 +92,59 @@ fn a_stronghold_style_save_round_trips() {
 		.run_script(
 			r#"
 			::World.State.setPause(true);
+			// Vanilla's flags save any other value with writeString (tag_collection.nut).
+			::World.Flags.set("bb_probe_null", null);
+			::World.Flags.set("bb_probe_table", { A = 1 });
 			local st = ::World.Statistics;
 			local ser = st.onSerialize, de = st.onDeserialize;
 			st.onSerialize <- function( _out )
 			{
 				ser.call(this, _out);
-				_out.writeString(::Const.Music.BeastsTracks);  // as stronghold_enemy_faction.nut:131
+				// Numbers and the metadata are typed: these raise (and write nothing).
+				local refused = 0;
+				foreach (bad in [
+					@() _out.writeU8("x"), @() _out.writeU16(null),
+					@() _out.getMetaData().setString("bb_probe_array", [1]),
+					@() _out.getMetaData().setString("bb_probe_int", 42),
+				])
+				{
+					try { bad(); } catch (e) { refused++; }
+				}
+				::__refused <- refused;
+				_out.writeString(::Const.Music.BeastsTracks); // as mod_stronghold 2.18.1 did
 				_out.writeString(null);
 				_out.writeString(5.5);
 				_out.writeString(12);
 				_out.writeString(true);
+				_out.writeString("text");
 				_out.writeBool(1);
 				_out.writeBool(0);
 				_out.writeBool("");
 				_out.writeBool(0.0);
 				_out.writeBool(null);
 				_out.writeBool([]);
+				_out.writeBool(true);
+				_out.writeBool(false);
 				_out.writeU8(300);
-				_out.writeU8("x");
 				_out.writeI32(-7.9);
 				_out.writeF32(3);
-				_out.writeU16(null);
 				_out.writeU16(1e10);
 				_out.writeI32(1e10);
-				local meta = _out.getMetaData();
-				meta.setString("bb_probe_array", [1]);
-				meta.setString("bb_probe_int", 42);
+				_out.getMetaData().setString("bb_probe_string", "42");
 				_out.writeString("end");
 			};
 			st.onDeserialize <- function( _in )
 			{
 				de.call(this, _in);
 				local got = [];
-				for (local i = 0; i < 5; i++) got.push(_in.readString());
-				for (local i = 0; i < 6; i++) got.push(_in.readBool());
-				got.push(_in.readU8());
+				for (local i = 0; i < 6; i++) got.push(_in.readString());
+				for (local i = 0; i < 8; i++) got.push(_in.readBool());
 				got.push(_in.readU8());
 				got.push(_in.readI32());
 				got.push(_in.readF32());
 				got.push(_in.readU16());
-				got.push(_in.readU16());
 				got.push(_in.readI32());
-				got.push(_in.getMetaData().getString("bb_probe_int"));
-				got.push(_in.getMetaData().getString("bb_probe_array"));
+				got.push(_in.getMetaData().getString("bb_probe_string"));
 				got.push(_in.readString());
 				local text = "";
 				foreach (v in got) text += v + "|";
@@ -144,17 +157,21 @@ fn a_stronghold_style_save_round_trips() {
 			"save and load",
 		)
 		.expect("the campaign saves and loads");
+	assert_eq!(SqTable::root(engine.vm()).get::<i64>("__refused"), Some(4), "every wrong-typed number or metadata raised");
 	let loaded = SqTable::root(engine.vm()).get::<String>("__loaded").expect("loaded");
 	let parts: Vec<&str> = loaded.split('|').collect();
 	assert!(parts[0].starts_with("(array : 0x"), "an array's text: {loaded}");
 	let want = [
-		"(null : 0x00000000)", "5.5", "12", "true", // strings: their text (null's probed)
-		"true", "false", "true", "false", "false", "true", // bools: their truth
-		"44", "0", "-7", "3", "0", // numbers: cut to the width; a non-number is 0
+		"(null : 0x00000000)", "5.5", "12", "true", "text", // strings: their text (null's probed)
+		"true", "false", "true", "false", "false", "true", "true", "false", // bools: their truth
+		"44", "-7", "3", // numbers: cut to the width, a float truncated
 		"0", "-2147483648", // a float past 32 bits: cvttss2si's -2^31
-		"42", // metadata: a string parameter too
+		"42", // metadata
+		"end", // the stream stays in step
 	];
-	assert_eq!(&parts[1..19], &want[..], "{loaded}");
-	assert!(parts[19].starts_with("(array : 0x"), "{loaded}");
-	assert_eq!(parts[20], "end", "the stream stays in step: {loaded}");
+	assert_eq!(&parts[1..21], &want[..], "{loaded}");
+	// The flags load back as the text they were saved as.
+	assert_eq!(eval_string(&engine, "::World.Flags.get(\"bb_probe_null\")"), "(null : 0x00000000)");
+	let table = eval_string(&engine, "::World.Flags.get(\"bb_probe_table\")");
+	assert!(table.starts_with("(table : 0x"), "a table flag's text: {table}");
 }

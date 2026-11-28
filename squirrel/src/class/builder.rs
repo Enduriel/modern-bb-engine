@@ -148,6 +148,7 @@ impl<T: 'static> ClassBuilder<T> {
 
 	/// Register the class in the root table and return a handle for instantiation.
 	pub fn build(self, vm: &mut SQVM) -> SqClass<T> {
+		super::payload::name_class::<T>(&self.name);
 		let ptr = vm.as_ptr();
 		// Sqrat's layout (see `property`): a native accessor closure per property, in the
 		// class's `__getTable` and (if it has a setter) `__setTable`.
@@ -159,7 +160,7 @@ impl<T: 'static> ClassBuilder<T> {
 			let getter = accessor_ref(vm, Box::new(Getter { prop: prop.clone() }), direct.map(|ud| (get_direct::<T> as Direct, ud)));
 			let setter = prop
 				.writable
-				.then(|| accessor_ref(vm, Box::new(Setter { prop: prop.clone() }), direct.map(|ud| (set_direct::<T> as Direct, ud))));
+				.then(|| accessor_ref(vm, Box::new(Setter { prop: prop.clone(), name: name.clone() }), direct.map(|ud| (set_direct::<T> as Direct, ud))));
 			slots.push((name, Slot::new(prop, getter, setter)));
 		}
 		let (get_table, set_table) = {

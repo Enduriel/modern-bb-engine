@@ -7,7 +7,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqStrongRef, SqTable};
+use crate::native::vec::Position;
 
 use super::{TacticalMachine, ignore_missing};
 use crate::native::tactical_grid::visibility::PLAYER;
@@ -45,14 +46,13 @@ pub(super) fn unit_natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqS
 	let move_sprite_offset = {
 		let m = m.clone();
 		vm.make_closure(
-			move |vm: &SQVM, sprite: String, from: Retained, to: Retained, duration: Number, start: Number| -> Result<bool, String> {
+			move |vm: &SQVM, sprite: String, from: Position, to: Position, duration: Number, start: Number| -> Result<bool, String> {
 				let (class, handle) = {
 					let machine = m.borrow();
 					let handle = machine.record(vm.this_identity()).and_then(|r| r.sprites.get(&sprite).cloned());
 					(machine.sprite_class.clone(), handle)
 				};
-				let xy = |v: &Retained| crate::native::vec::position_f32(vm, &v.0, "moveSpriteOffset");
-				let (from, to) = (xy(&from)?, xy(&to)?);
+				let (from, to) = (from.f32(), to.f32());
 				let (Some(class), Some(handle)) = (class, handle) else { return Ok(true) };
 				let now = virtual_seconds(vm)? as f32;
 				let t = (now - start.0 as f32) / duration.0 as f32;

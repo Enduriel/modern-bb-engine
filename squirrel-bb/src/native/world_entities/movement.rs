@@ -11,7 +11,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef};
+use squirrel::{Number, SQVM, SqStrongRef};
+use crate::native::vec::Position;
 
 use super::{EntityMachine, WorldAccess, world_access};
 
@@ -62,7 +63,7 @@ fn step(
 pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, SqStrongRef)> {
 	let move_to = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, dest: Retained, speed: Number| -> Result<bool, String> {
+		vm.make_closure(move |vm: &SQVM, Position(dx, dy): Position, speed: Number| -> Result<bool, String> {
 			let (pos, tile, ignore_collision) = {
 				let machine = m.borrow();
 				let rec = machine.record(vm.this_identity()).ok_or("move: entity not registered")?;
@@ -70,7 +71,6 @@ pub(super) fn entity_methods(m: &Machine, vm: &mut SQVM) -> Vec<(&'static str, S
 			};
 			let world = world_access(&m, "move")?;
 			let pos = (pos.0 as f32, pos.1 as f32);
-			let (dx, dy) = crate::native::vec::position(vm, &dest.0, "move")?;
 			let on_blocking_tile = !ignore_collision && terrain_at(&world, tile.0, tile.1)? <= BLOCKING_TERRAIN;
 			let blocked = |x: f32, y: f32| -> Result<bool, String> {
 				Ok(!ignore_collision && terrain_under(&world, x, y)? <= BLOCKING_TERRAIN)

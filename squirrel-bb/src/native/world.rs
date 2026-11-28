@@ -6,7 +6,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqStrongRef, SqTable};
+use super::vec::Position;
 
 use super::world_clouds::{CloudCover, CloudSettings, Clouds, MapSpan};
 use crate::enums::CloudType;
@@ -15,12 +16,12 @@ use super::world_waves::Waves;
 
 /// A script's `createCloudSettings()` table as [`CloudSettings`]; fields it doesn't
 /// hold keep the original's defaults.
-pub(super) fn cloud_settings(vm: &SQVM, table: &SqStrongRef) -> CloudSettings {
+pub(super) fn cloud_settings(vm: &SQVM, table: &SqTable) -> CloudSettings {
 	let d = CloudSettings::default();
-	let f = |key: &str, default: f32| table.get_member::<Number>(vm, key).map_or(default, |n| n.0 as f32);
-	let i = |key: &str, default: i64| table.get_member::<Number>(vm, key).map_or(default, |n| n.0 as i64);
+	let f = |key: &str, default: f32| table.get::<Number>(key).map_or(default, |n| n.0 as f32);
+	let i = |key: &str, default: i64| table.get::<Number>(key).map_or(default, |n| n.0 as i64);
 	let color = table
-		.get_member::<SqStrongRef>(vm, "Color")
+		.get::<SqStrongRef>("Color")
 		.and_then(|c| super::color::color_argb(vm, &c))
 		.unwrap_or(d.color);
 	CloudSettings {
@@ -32,7 +33,7 @@ pub(super) fn cloud_settings(vm: &SQVM, table: &SqStrongRef) -> CloudSettings {
 		max_alpha: f("MaxAlpha", d.max_alpha),
 		min_scale: f("MinScale", d.min_scale),
 		max_scale: f("MaxScale", d.max_scale),
-		kind: table.get_member::<Number>(vm, "Type").map_or(d.kind, |n| CloudType::from_code(n.0 as i64)),
+		kind: table.get::<Number>("Type").map_or(d.kind, |n| CloudType::from_code(n.0 as i64)),
 		color,
 	}
 }
@@ -103,8 +104,8 @@ pub(crate) fn install(
 	let weather = super::weather::weather(vm, "World");
 	let build_cloud_cover = {
 		let clouds = clouds.clone();
-		vm.make_closure(move |vm: &SQVM, settings: Retained| -> Result<(), String> {
-			let settings = cloud_settings(vm, &settings.0);
+		vm.make_closure(move |vm: &SQVM, settings: SqTable| -> Result<(), String> {
+			let settings = cloud_settings(vm, &settings);
 			match map_span(vm)? {
 				Some(span) => clouds.borrow_mut().build(settings, span),
 				None => clouds.borrow_mut().clear(),
@@ -116,8 +117,8 @@ pub(crate) fn install(
 	// buildBirds(settings): see `world_birds`.
 	let build_birds = {
 		let birds = birds.clone();
-		vm.make_closure(move |vm: &SQVM, settings: Retained| -> Result<(), String> {
-			let num = |name: &str| settings.0.get_member::<Number>(vm, name).map_or(0.0, |n| n.0);
+		vm.make_closure(move |vm: &SQVM, settings: SqTable| -> Result<(), String> {
+			let num = |name: &str| settings.get::<Number>(name).map_or(0.0, |n| n.0);
 			let s = super::world_birds::BirdSettings {
 				min_birds: num("MinBirds") as i64,
 				max_birds: num("MaxBirds") as i64,
@@ -153,13 +154,10 @@ pub(crate) fn install(
 	// brush spawns nothing.
 	let spawn_wave_sprite = {
 		let (waves, sprites) = (waves.clone(), sprites.clone());
-		vm.make_closure(move |vm: &SQVM, brush: &str, pos: Retained, drift: Retained, lifetime: Number| -> Result<(), String> {
-			let xy = |v: &SqStrongRef| super::vec::position_f32(vm, v, "spawnWaveSprite");
-			let (pos, drift) = (xy(&pos.0)?, xy(&drift.0)?);
+		vm.make_closure(move |brush: &str, pos: Position, drift: Position, lifetime: Number| {
 			if sprites.with(|r| r.contains(brush)) {
-				waves.borrow_mut().spawn(brush, pos, drift, lifetime.0 as f32);
+				waves.borrow_mut().spawn(brush, pos.f32(), drift.f32(), lifetime.0 as f32);
 			}
-			Ok(())
 		})
 	};
 	// World.setVisible/isVisible: whether the campaign map is drawn (the world state
@@ -171,12 +169,11 @@ pub(crate) fn install(
 	};
 	let is_visible = vm.make_closure(move || visible.get());
 	// World.move(from, to, max): `from` moved toward `to` by at most `max` pixels.
-	let step = vm.make_closure(|vm: &SQVM, from: Retained, to: Retained, max: Number| -> Result<Option<SqStrongRef>, String> {
-		let xy = |v: &SqStrongRef| super::vec::position(vm, v, "World.move");
-		let (x, y) = super::world_layout::step_toward(xy(&from.0)?, xy(&to.0)?, max.0);
-		Ok(SqTable::root(vm)
+	let step = vm.make_closure(|vm: &SQVM, from: Position, to: Position, max: Number| -> Option<SqStrongRef> {
+		let (x, y) = super::world_layout::step_toward((from.0, from.1), (to.0, to.1), max.0);
+		SqTable::root(vm)
 			.get::<SqStrongRef>("createVec")
-			.and_then(|create| create.call_ret::<SqStrongRef, _>(vm, (x as f64, y as f64)).ok().flatten()))
+			.and_then(|create| create.call_ret::<SqStrongRef, _>(vm, (x as f64, y as f64)).ok().flatten())
 	});
 	let mut world = SqTable::new(vm);
 	world.set("move", step);

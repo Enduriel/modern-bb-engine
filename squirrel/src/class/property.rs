@@ -28,47 +28,61 @@ use crate::{SQVM, SqStrongRef};
 /// can be `Fn(&T) -> G` / `Fn(&mut T, G)` for an owned `G` without GAT gymnastics.
 /// Defined `pub` (so it can bound the public `property` method) but not exported.
 pub trait FieldValue: Sized {
+	/// The Squirrel types a write takes, as the VM's parameter check names them.
+	const EXPECTED: &'static str;
 	fn push_field(self, vm: &SQVM);
 	fn read_field(vm: &SQVM, idx: i64) -> Option<Self>;
 }
 
 impl FieldValue for f64 {
+	const EXPECTED: &'static str = "integer|float";
 	fn push_field(self, vm: &SQVM) {
 		vm.push_float(self);
 	}
-	// A Sqrat property setter reads its value through the same `Var<float>` as a
-	// native's argument (e.g. the sprite `Scale` setter thunk at `0x4c1e90`), so a
-	// non-number is written as `0.0` instead of raising.
+	// A float, or an integer widened. (The original's Sqrat setters took any value.)
 	fn read_field(vm: &SQVM, idx: i64) -> Option<f64> {
-		Some(vm.get_float_lenient(idx))
+		vm.strict_number(idx).ok()
 	}
 }
 
 impl FieldValue for i64 {
+	const EXPECTED: &'static str = "integer";
 	fn push_field(self, vm: &SQVM) {
 		vm.push_integer(self);
 	}
-	// As for `f64`: a float truncates and a non-number is written as `0`.
+	// Only an integer.
 	fn read_field(vm: &SQVM, idx: i64) -> Option<i64> {
-		Some(vm.get_int_lenient(idx))
+		vm.strict_int(idx).ok()
+	}
+}
+
+/// An integer property that also takes a float, truncated (the opt-in, as for parameters).
+impl FieldValue for crate::Truncating {
+	const EXPECTED: &'static str = "integer|float";
+	fn push_field(self, vm: &SQVM) {
+		vm.push_integer(self.0);
+	}
+	fn read_field(vm: &SQVM, idx: i64) -> Option<crate::Truncating> {
+		match vm.get_type(idx) {
+			crate::SqObjectType::Integer => vm.strict_int(idx).ok().map(crate::Truncating),
+			_ => vm.strict_number(idx).ok().map(|f| crate::Truncating(f as i64)),
+		}
 	}
 }
 
 impl FieldValue for bool {
+	const EXPECTED: &'static str = "bool";
 	fn push_field(self, vm: &SQVM) {
 		vm.push_bool(self);
 	}
-	// A Sqrat property setter reads its value through `Var<bool>`, which is `sq_tobool`
-	// (`0x586df0`): any value, by its truth (verified in the original: `UseHardwareCursor = 0`
-	// reads back false).
+	// Only a bool. (The original's Sqrat setters took any value by its truth.)
 	fn read_field(vm: &SQVM, idx: i64) -> Option<bool> {
-		let mut b: squirrel_sys::SQBool = 0;
-		unsafe { squirrel_sys::sq_tobool(vm.as_ptr(), idx, &mut b) };
-		Some(b != 0)
+		vm.get_bool(idx).ok()
 	}
 }
 
 impl FieldValue for String {
+	const EXPECTED: &'static str = "string";
 	fn push_field(self, vm: &SQVM) {
 		vm.push_string(&self);
 	}
@@ -78,6 +92,7 @@ impl FieldValue for String {
 }
 
 impl FieldValue for crate::SqBytes {
+	const EXPECTED: &'static str = "string";
 	fn push_field(self, vm: &SQVM) {
 		vm.push_bytes(&self.0);
 	}
@@ -114,7 +129,7 @@ impl<T: 'static> Property<T> {
 					set(t, value);
 					Ok(())
 				}
-				None => Err("value has the wrong type for this property".to_string()),
+				None => Err(vm.wrong_value(idx, G::EXPECTED)),
 			}),
 			writable: true,
 			direct: true,
@@ -226,6 +241,8 @@ impl<T: 'static> SqFunction for Getter<T> {
 /// `this` and the value.
 pub(crate) struct Setter<T> {
 	pub(crate) prop: Rc<Property<T>>,
+	/// The property's name, for its errors.
+	pub(crate) name: String,
 }
 
 impl<T: 'static> SqFunction for Setter<T> {
@@ -233,7 +250,7 @@ impl<T: 'static> SqFunction for Setter<T> {
 		match unsafe { payload_ptr::<T>(vm, 1) } {
 			Some(payload) => match (self.prop.set)(unsafe { &mut (*payload).value }, vm, 2) {
 				Ok(()) => 0,
-				Err(error) => vm.throw_error(&error),
+				Err(error) => vm.throw_error(&format!("property '{}': {error}", self.name)),
 			},
 			None => vm.throw_error("the setter's receiver is not an instance of this native class"),
 		}
@@ -416,7 +433,7 @@ impl<T: 'static> SqFunction for SetMeta<T> {
 					unsafe { squirrel_sys::sq_push(ptr, 3) };
 					1
 				}
-				Err(error) => vm.throw_error(&error),
+				Err(error) => vm.throw_error(&format!("property '{}': {error}", String::from_utf8_lossy(key))),
 			};
 		}
 		// A mod's accessor: call it as Sqrat does, with the instance and the value.

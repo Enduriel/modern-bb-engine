@@ -50,14 +50,13 @@ fn vec_distance_and_direction() {
 }
 
 #[test]
-fn vec_reads_non_numbers_as_zero() {
+fn vec_takes_only_numbers() {
 	// The original's createVec thunk (0x516730) reads its floats through Sqrat's
-	// unchecked `Var<float>`: a non-number never raises. Ours reads it as 0.
-	vm().run_script(
-		r#"local v = createVec("a", 1); assert(v.X == 0.0 && v.Y == 1.0);"#,
-		"vec_bad",
-	)
-	.expect("a string reads as 0");
+	// unchecked `Var<float>`, so a non-number became garbage; ours raises.
+	let error = vm().run_script(r#"createVec("a", 1);"#, "vec_bad").expect_err("a string is not a number");
+	assert!(error.contains("parameter 1 has an invalid type 'string' ; expected: 'integer|float'"), "{error}");
+	vm().run_script(r#"local v = createVec(0, 1); assert(v.X == 0.0 && v.Y == 1.0);"#, "vec_ints")
+		.expect("integers are numbers");
 }
 
 #[test]
@@ -121,13 +120,12 @@ fn vec_dir_of_coincident_points_is_zero() {
 #[test]
 fn color_set_errors_are_recoverable_and_assignment_yields_the_value() {
 	let vm = vm();
-	// A non-number assigned to a numeric channel reads as 0, as a Sqrat setter's
-	// unchecked `Var<T>` doesn't raise either.
-	vm.run_script(
-		r##"local c = createColor("#ffffff"); c.R = "x"; assert(c.R == 0);"##,
-		"set_wrong_type",
-	)
-	.expect("a string channel value reads as 0");
+	// A non-number assigned to a numeric channel raises (a Sqrat setter's unchecked
+	// `Var<T>` didn't), and the channel keeps its value.
+	let error = vm
+		.run_script(r##"local c = createColor("#ffffff"); c.R = "x";"##, "set_wrong_type")
+		.expect_err("a string is not a channel value");
+	assert!(error.contains("property 'R': the value has an invalid type 'string'"), "{error}");
 	// Assigning an unknown property errors via _set.
 	vm.run_script(
 		r##"local c = createColor("#ffffff"); c.Z = 5;"##,

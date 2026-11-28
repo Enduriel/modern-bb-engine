@@ -20,6 +20,7 @@ pub(crate) mod camera_motion;
 pub(crate) mod camera_overlays;
 mod color;
 mod engine_rng;
+pub(crate) mod entity_arg;
 mod entity_ids;
 mod execute;
 pub use entity_ids::EntityIds;

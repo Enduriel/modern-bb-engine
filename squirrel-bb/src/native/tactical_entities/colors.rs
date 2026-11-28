@@ -23,11 +23,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqArray, SqStrongRef};
+use squirrel::{Native, Number, SQVM, SqArray, SqStrongRef};
+use crate::native::color::Color;
 
 use super::shaker::{Layers, restore_colors, store_colors};
-use super::{TacticalMachine, UnitSpriteData, unit_identity};
-use crate::native::color::color_argb;
+use super::{TacticalMachine, UnitSpriteData};
+use crate::native::entity_arg::TacticalEntity;
 use crate::native::sprite_color::real_time;
 
 type Machine = Rc<RefCell<TacticalMachine>>;
@@ -89,8 +90,8 @@ pub(super) fn unit_natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqS
 	};
 	let fade_to = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, color: Retained, ms: Number| -> Result<(), String> {
-			let argb = color_argb(vm, &color.0).ok_or("fadeTo: not a color")?;
+		vm.make_closure(move |vm: &SQVM, color: Native<Color>, ms: Number| -> Result<(), String> {
+			let argb = color.0.argb;
 			let now = real_time(vm);
 			each_sprite(&m, vm, |s| s.color.fade_to(argb, ms.0 as i64, now, false));
 			Ok(())
@@ -147,11 +148,11 @@ pub(super) fn unit_natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqS
 	// brush, colour and saturation.
 	let copy_sprites_from = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, other: Retained, names: Retained| -> Result<(), String> {
-			let names: Vec<String> = names.0.get_value::<SqArray>(vm).map(|a| a.iter::<String>().collect()).unwrap_or_default();
+		vm.make_closure(move |vm: &SQVM, other: TacticalEntity, names: SqArray| -> Result<(), String> {
+			let names: Vec<String> = names.iter::<String>().collect();
 			let (class, sprites, pairs) = {
 				let machine = m.borrow();
-				let (Some(to), Some(from)) = (machine.record(vm.this_identity()), machine.record(unit_identity(vm, &other.0))) else {
+				let (Some(to), Some(from)) = (machine.record(vm.this_identity()), machine.record(other.identity)) else {
 					return Ok(());
 				};
 				let pairs: Vec<(SqStrongRef, SqStrongRef)> = names

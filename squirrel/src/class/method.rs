@@ -29,6 +29,8 @@ struct MethodFn {
 	invoke: Box<dyn FnMut(&SQVM) -> squirrel_sys::SQInteger>,
 	nparamscheck: i64,
 	typemask: String,
+	/// The Rust parameter types, for diagnostics (see [`SqFunction::arg_types`]).
+	arg_types: Vec<String>,
 	/// `payload type.method`, for the profiler.
 	label: String,
 }
@@ -42,6 +44,9 @@ impl SqFunction for MethodFn {
 	}
 	fn typemask(&self) -> Option<&str> {
 		Some(self.typemask.as_str())
+	}
+	fn arg_types(&self) -> &[String] {
+		&self.arg_types
 	}
 	fn label(&self) -> &str {
 		&self.label
@@ -82,8 +87,10 @@ macro_rules! resolve_receiver {
 			Some(payload) => payload,
 			None => {
 				return $vm.throw_error(&format!(
-					"{}: receiver is not an instance of this native class",
-					$name
+					"{}: the receiver is a '{}', not a '{}'",
+					$name,
+					super::payload::describe($vm, 1),
+					super::payload::class_name_of::<$T>()
 				));
 			}
 		}
@@ -133,7 +140,7 @@ macro_rules! impl_into_sq_method {
 					}
 				};
 
-				Box::new(MethodFn { invoke: Box::new(invoke), nparamscheck, typemask, label })
+				Box::new(MethodFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: vec![$(std::any::type_name::<$arg>().to_string()),*], label })
 			}
 		}
 
@@ -179,7 +186,7 @@ macro_rules! impl_into_sq_method {
 					}
 				};
 
-				Box::new(MethodFn { invoke: Box::new(invoke), nparamscheck, typemask, label })
+				Box::new(MethodFn { invoke: Box::new(invoke), nparamscheck, typemask, arg_types: vec![$(std::any::type_name::<$arg>().to_string()),*], label })
 			}
 		}
 	};
@@ -194,6 +201,10 @@ impl_into_sq_method!(A0, A1, A2, A3, A4);
 impl_into_sq_method!(A0, A1, A2, A3, A4, A5);
 impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6);
 impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6, A7);
+impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6, A7, A8);
+impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9);
+impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
+impl_into_sq_method!(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
 
 // -------- variadic: FnMut(&mut T, Variadic<V>) -> R --------
 // A method accepting any number of trailing args (e.g. no-op stub methods like
@@ -236,6 +247,7 @@ where
 			invoke: Box::new(invoke),
 			nparamscheck: -1,
 			typemask: String::from("."),
+			arg_types: vec![format!("...{}", std::any::type_name::<Var>())],
 			label,
 		})
 	}
@@ -279,6 +291,7 @@ where
 			invoke: Box::new(invoke),
 			nparamscheck: -1,
 			typemask: String::from("."),
+			arg_types: vec![format!("...{}", std::any::type_name::<Var>())],
 			label,
 		})
 	}

@@ -6,7 +6,9 @@
 //!
 //! Covered for a battle that ends because its enemies are all killed from outside (a
 //! script's `kill()`), with the brothers the player's own, and for two battles in a row
-//! with the AI fighting for them (the harness hands them back after each).
+//! with the AI fighting for them (the harness hands them back after each), and for a
+//! brother struck down who survives with a permanent injury: the battle's end takes his
+//! corpse stub (a `player_corpse_stub`, not an actor) back out of the casualty roster.
 //!
 //! Skips without the Steam install.
 
@@ -136,4 +138,46 @@ fn the_ai_fights_two_battles_in_a_row_for_the_company() {
 	}
 	eprintln!("unit records before the battles: {before}, after each: {units:?}");
 	assert!(units.iter().all(|&n| n == before), "unit records left over: {before} before, {units:?} after");
+}
+
+#[test]
+fn a_brother_struck_down_who_survives_comes_back_from_a_won_battle() {
+	if !Path::new(harness::STEAM_DATA_DIR).exists() {
+		bb_engine::harness::skip("no Steam install");
+		return;
+	}
+	let engine = campaign(false);
+	for _ in 0..120 {
+		harness::run_frame(&engine, 1000.0 / 60.0).unwrap();
+	}
+	fight_bandits(&engine);
+	// One brother is struck down with his survival roll sure to pass (vanilla's roll is
+	// `rand(1, 100) <= SurviveWithInjuryChance * SurviveWithInjuryChanceMult`), then the
+	// battle is won.
+	engine
+		.run_script(
+			r#"
+			local bro = ::World.getPlayerRoster().getAll()[0];
+			::__struckDown <- bro.getID();
+			bro.getBaseProperties().SurviveWithInjuryChanceMult = 100.0;
+			bro.getSkills().update();
+			bro.kill(null, null, ::Const.FatalityType.None);
+			::__stubs <- ::Tactical.getCasualtyRoster().getSize();
+			::__stubClass <- ::Tactical.getCasualtyRoster().getAll()[0].ClassName;
+			::__survivors <- ::Tactical.getSurvivorRoster().getSize();
+			foreach (faction in ::Tactical.Entities.getAllInstances()) foreach (e in clone faction) if (e != null && e.isAlive() && !e.isAlliedWithPlayer()) e.kill();
+			"#,
+			"strike a brother down, then win",
+		)
+		.expect("strike down and win");
+	let int = |code: &str| player::eval_i64(&engine, code).unwrap();
+	assert_eq!(int("::__stubs"), Some(1), "his death left a stub among the casualties");
+	assert_eq!(player::eval_string(&engine, "::__stubClass").unwrap().as_deref(), Some("player_corpse_stub"));
+	assert_eq!(int("::__survivors"), Some(1), "he is among the survivors");
+	// The battle's end (`gatherBrothers`) takes the stub out of the casualties; an error
+	// there and the battle never ends.
+	until(&engine, BACK_IN_WORLD, 6000);
+	assert_eq!(int("::Tactical.getCasualtyRoster().getSize()"), Some(0), "nobody died");
+	let back = "(function() { foreach (b in ::World.getPlayerRoster().getAll()) if (b.getID() == ::__struckDown) return (b.isAlive() && b.getSkills().hasSkillOfType(::Const.SkillType.PermanentInjury)) ? 1 : 0; return -1; })()";
+	assert_eq!(int(back), Some(1), "he is back in the company, alive, with a permanent injury");
 }

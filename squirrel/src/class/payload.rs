@@ -10,6 +10,8 @@
 //! to read), and the `TypeId` proves it is the specific `T` expected.
 
 use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use crate::{SQ_OK, SQVM};
 
@@ -103,4 +105,35 @@ pub(crate) unsafe fn payload_of<T: 'static>(up: squirrel_sys::SQUserPointer) -> 
 		return None;
 	}
 	Some(payload)
+}
+
+/// The script names of the native classes, by their payload type, for errors.
+static CLASS_NAMES: OnceLock<Mutex<HashMap<TypeId, String>>> = OnceLock::new();
+
+/// Name the native class whose instances carry a `T` (its root-table name).
+pub(crate) fn name_class<T: 'static>(name: &str) {
+	CLASS_NAMES.get_or_init(Default::default).lock().unwrap().insert(TypeId::of::<T>(), name.to_string());
+}
+
+fn class_name(type_id: TypeId) -> Option<String> {
+	CLASS_NAMES.get()?.lock().unwrap().get(&type_id).cloned()
+}
+
+/// The name of the native class carrying a `T`, or the Rust type's for one never built.
+pub(crate) fn class_name_of<T: 'static>() -> String {
+	class_name(TypeId::of::<T>()).unwrap_or_else(|| std::any::type_name::<T>().to_string())
+}
+
+/// What the value at `idx` is, for an error or a diagnostic: a native instance by its
+/// class's name, anything else by its type (`instance` for a script class's).
+pub(crate) fn describe(vm: &SQVM, idx: i64) -> String {
+	let kind = vm.get_type(idx);
+	if kind == crate::SqObjectType::Instance
+		&& let Some(up) = unsafe { any_payload(vm, idx) }
+	{
+		// SAFETY: a native payload starts with its `TypeId` (`NativePayload` is `repr(C)`).
+		let type_id = unsafe { *(up as *const TypeId) };
+		return class_name(type_id).unwrap_or_else(|| "native instance".to_string());
+	}
+	format!("{kind:?}").to_lowercase()
 }

@@ -152,8 +152,8 @@ fn spawn_takes_only_tile_coordinates() {
 		.expect("spawnEntity at tile.Coords");
 
 	for (arg, says) in [
-		("this.createVec(0, 0)", "spawnEntity: expected tile coordinates, a vec2i like tile.Coords (got a vec2f"),
-		("{ X = 2, Y = 3 }", "spawnEntity: expected tile coordinates, a vec2i like tile.Coords"),
+		("this.createVec(0, 0)", "parameter 2: expected tile coordinates, a vec2i like tile.Coords (got a vec2f"),
+		("{ X = 2, Y = 3 }", "parameter 2 has an invalid type 'table' ; expected: 'instance'"),
 	] {
 		let err = engine
 			.run_script(&format!(r#"this.World.spawnEntity("scripts/entity/world/locations/test_location", {arg});"#), "wrong")

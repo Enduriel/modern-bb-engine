@@ -75,8 +75,7 @@ impl EntityOverlays {
 	/// `addEntityOverlay({ entity, image })`, once per entity: `brush_size` gives the
 	/// image brush's size, `None` for an unknown brush, which adds nothing (the original
 	/// logs that it failed). An empty image adds nothing either.
-	pub(crate) fn add(&mut self, vm: &SQVM, overlay: &SqStrongRef, brush_size: impl Fn(&str) -> Option<(i32, i32)>) {
-		let Some(table) = overlay.as_table(vm) else { return };
+	pub(crate) fn add(&mut self, vm: &SQVM, table: &SqTable, brush_size: impl Fn(&str) -> Option<(i32, i32)>) {
 		let (Some(entity), Some(image)) = (table.get::<SqStrongRef>("entity"), table.get::<String>("image")) else {
 			return;
 		};

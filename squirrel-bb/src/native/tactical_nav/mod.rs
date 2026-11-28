@@ -25,14 +25,16 @@ mod visual;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable, StackArgs, This, Variadic};
+use squirrel::{ClassBuilder, Native, Number, Retained, SQVM, SqClass, SqStrongRef, SqTable, StackArgs, This, Truncating, Variadic};
 
 use crate::native::TacticalGrid;
-use crate::native::overload::{Overload, expect_arity, overload_key};
-use crate::native::tactical_entities::{Units, unit_identity};
+use crate::native::overload::{Overload, overload_key};
+use crate::native::entity_arg::Actor;
+use crate::native::tactical_entities::Units;
 use crate::native::tactical_grid::{self, Grid, TileHandle};
 use pathfind::{Query, Step};
 use settings::{NavSettings, SettingsHandle};
+use teleport::TeleportArgs;
 
 struct NavState {
 	grid: Grid,
@@ -61,12 +63,6 @@ impl NavState {
 		Some(class.instantiate(vm, SettingsHandle(self.settings.clone())))
 	}
 
-	/// The settings behind a script handle.
-	fn settings_of(&self, vm: &SQVM, value: &SqStrongRef) -> Option<NavSettings> {
-		let class = self.settings_class.clone()?;
-		class.with_payload(vm, value, |h| h.0.borrow().clone())
-	}
-
 	/// The faction of whoever stands on each tile.
 	fn occupants(&self) -> Vec<Option<i64>> {
 		let mut out = Vec::new();
@@ -85,9 +81,9 @@ impl NavState {
 		}));
 	}
 
-	/// The tile a placed unit stands on (`entity` may be a `WeakTableRef` to it).
-	fn unit_tile(&self, vm: &SQVM, entity: &SqStrongRef) -> Option<usize> {
-		self.units.info(unit_identity(vm, entity))?.tile
+	/// The tile a placed unit stands on.
+	fn unit_tile(&self, entity: &Actor) -> Option<usize> {
+		self.units.info(entity.identity)?.tile
 	}
 }
 
@@ -249,9 +245,11 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		})
 		.method(
 			"getCostForPath",
-			|n: &mut NavHandle, vm: &SQVM, entity: Retained, s: Native<SettingsHandle>, ap: i64, fatigue: i64| -> SqStrongRef {
+			|n: &mut NavHandle, vm: &SQVM, entity: Actor, s: Native<SettingsHandle>, ap: i64, fatigue: Truncating| -> SqStrongRef {
+				// Vanilla's AI passes a float fatigue budget, taken truncated.
+				let fatigue = fatigue.0;
 				let st = n.0.borrow();
-				let Some(from) = st.unit_tile(vm, &entity.0) else { return empty_cost(vm) };
+				let Some(from) = st.unit_tile(&entity) else { return empty_cost(vm) };
 				if st.path.is_empty() {
 					return empty_cost(vm);
 				}
@@ -266,18 +264,17 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		)
 		// getTurnsRequiredForPath(unit, settings, ap) or (unit, settings, ap, target tile,
 		// faction): Sqrat overloads.
+		// Vanilla's AI passes a float AP budget, taken truncated.
 		.method(
 			&overload_key("getTurnsRequiredForPath", 3),
-			|n: &mut NavHandle, vm: &SQVM, Variadic(args): Variadic<Retained>| -> Result<f64, String> {
-				expect_arity(args.len(), 3)?;
-				turns_required(n, vm, &args)
+			|n: &mut NavHandle, entity: Actor, s: Native<SettingsHandle>, ap: Truncating| -> f64 {
+				turns_required(n, &entity, &s.0, ap.0, None)
 			},
 		)
 		.method(
 			&overload_key("getTurnsRequiredForPath", 5),
-			|n: &mut NavHandle, vm: &SQVM, Variadic(args): Variadic<Retained>| -> Result<f64, String> {
-				expect_arity(args.len(), 5)?;
-				turns_required(n, vm, &args)
+			|n: &mut NavHandle, entity: Actor, s: Native<SettingsHandle>, ap: Truncating, tile: Native<TileHandle>, faction: i64| -> f64 {
+				turns_required(n, &entity, &s.0, ap.0, Some((tile.0.id, faction)))
 			},
 		)
 		.native_method("getTurnsRequiredForPath", {
@@ -286,10 +283,9 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		})
 		// isTravelling(entity): whether any unit is moving along a path (the original asks
 		// that, whoever the entity), or that one is teleporting.
-		.method("isTravelling", |n: &mut NavHandle, vm: &SQVM, entity: Retained| -> bool {
-			let id = unit_identity(vm, &entity.0);
+		.method("isTravelling", |n: &mut NavHandle, entity: Actor| -> bool {
 			let st = n.0.borrow();
-			st.travel.is_some() || st.teleports.iter().any(|t| t.identity == id)
+			st.travel.is_some() || st.teleports.iter().any(|t| t.identity == entity.identity)
 		})
 		.property_ro("HasValidPath", |n: &NavHandle| !n.0.borrow().path.is_empty())
 		.property_ro("IsTravelling", |n: &NavHandle| {
@@ -298,22 +294,29 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 		})
 		// travel(entity, ap, fatigue): start or continue moving along the path (see
 		// `travel`); true while the move is under way.
-		.method("travel", |n: &mut NavHandle, vm: &SQVM, entity: Retained, _ap: Number, _fatigue: Number| -> Result<bool, String> {
-			travel::travel(&n.0, vm, &entity.0)
+		.method("travel", |n: &mut NavHandle, vm: &SQVM, entity: Actor, _ap: Number, _fatigue: Number| -> Result<bool, String> {
+			travel::travel(&n.0, vm, &entity)
 		})
 		// teleport(entity, tile, onDone, tag, flag[, speed]) (see `teleport`): Sqrat overloads.
 		.method(
 			&overload_key("teleport", 5),
-			|n: &mut NavHandle, vm: &SQVM, Variadic(args): Variadic<Retained>| -> Result<bool, String> {
-				expect_arity(args.len(), 5)?;
-				teleport::teleport(&n.0, vm, &args)
+			|n: &mut NavHandle, vm: &SQVM, entity: Actor, dest: Native<TileHandle>, on_done: Option<SqStrongRef>, tag: Retained, fades: bool| {
+				let args = TeleportArgs { entity, dest: dest.0.id, on_done, tag: tag.0, fades, speed: 1.0 };
+				teleport::teleport(&n.0, vm, args)
 			},
 		)
 		.method(
 			&overload_key("teleport", 6),
-			|n: &mut NavHandle, vm: &SQVM, Variadic(args): Variadic<Retained>| -> Result<bool, String> {
-				expect_arity(args.len(), 6)?;
-				teleport::teleport(&n.0, vm, &args)
+			|n: &mut NavHandle,
+			 vm: &SQVM,
+			 entity: Actor,
+			 dest: Native<TileHandle>,
+			 on_done: Option<SqStrongRef>,
+			 tag: Retained,
+			 fades: bool,
+			 speed: Number| {
+				let args = TeleportArgs { entity, dest: dest.0.id, on_done, tag: tag.0, fades, speed: speed.0 as f32 };
+				teleport::teleport(&n.0, vm, args)
 			},
 		)
 		.native_method("teleport", {
@@ -321,44 +324,40 @@ fn build_class(vm: &mut SQVM) -> SqClass<NavHandle> {
 			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
 		})
 		// switchEntities(a, b, onDone, tag, speed) (see `teleport`).
-		.method("switchEntities", |n: &mut NavHandle, vm: &SQVM, Variadic(args): Variadic<Retained>| -> Result<bool, String> {
-			teleport::switch_entities(&n.0, vm, &args)
-		})
+		.method(
+			"switchEntities",
+			|n: &mut NavHandle, vm: &SQVM, a: Actor, b: Actor, on_done: Option<SqStrongRef>, tag: Retained, speed: Number| {
+				teleport::switch_entities(&n.0, vm, (&a, &b), on_done, tag.0, speed.0)
+			},
+		)
 		// The path overlay is visual.
 		// buildVisualisation(entity, settings, ap, fatigue): the path's footsteps (see
 		// `visual`); the costs are the navigator's own settings, not `settings`.
 		.method(
 			"buildVisualisation",
-			|n: &mut NavHandle, vm: &SQVM, entity: Retained, _settings: Retained, ap: Number, fatigue: Number| {
+			|n: &mut NavHandle, entity: Actor, _settings: Native<SettingsHandle>, ap: Number, fatigue: Number| {
 				let mut st = n.0.borrow_mut();
 				st.markers.clear();
-				if let Some(start) = st.unit_tile(vm, &entity.0) {
+				if let Some(start) = st.unit_tile(&entity) {
 					visual::build(&mut st, start, ap.0 as i64, fatigue.0 as i64);
 				}
 			},
 		)
 		.method("clearVisualisation", |n: &mut NavHandle| n.0.borrow_mut().markers.clear())
-		.method("render", |_n: &mut NavHandle, _a: Variadic<Retained>| {})
+		.method("render", |_n: &mut NavHandle| {})
 		.method("update", |_n: &mut NavHandle, _a: Variadic<Retained>| {})
 		.build(vm)
 }
 
-/// `getTurnsRequiredForPath` with 3 or 5 arguments (see the overloads above).
-fn turns_required(n: &NavHandle, vm: &SQVM, args: &[Retained]) -> Result<f64, String> {
+/// `getTurnsRequiredForPath` with 3 or 5 arguments (see the overloads above); `target` is
+/// the 5-argument form's tile and faction.
+fn turns_required(n: &NavHandle, entity: &Actor, settings: &SettingsHandle, ap: i64, target: Option<(usize, i64)>) -> f64 {
 	let st = n.0.borrow();
-	let settings = st.settings_of(vm, &args[1].0).ok_or("getTurnsRequiredForPath: expected settings")?;
-	let ap = args[2].0.get_value::<Number>(vm).ok_or("getTurnsRequiredForPath: expected a number")?.0 as i32;
-	let target = if args.len() == 5 {
-		let tile = tactical_grid::tile_id_of(&st.grid, vm, &args[3].0).ok_or("getTurnsRequiredForPath: expected a tile")?;
-		let faction = args[4].0.get_value::<Number>(vm).ok_or("getTurnsRequiredForPath: expected a faction")?.0 as i64;
-		Some((tile, faction))
-	} else {
-		None
-	};
-	let Some(from) = st.unit_tile(vm, &args[0].0) else { return Ok(0.0) };
+	let settings = settings.0.borrow().clone();
+	let Some(from) = st.unit_tile(entity) else { return 0.0 };
 	if st.path.is_empty() {
-		return Ok(0.0);
+		return 0.0;
 	}
 	let g = st.grid.borrow();
-	Ok(cost::turns_required(&g, &st.path, &settings, from, ap, target) as f64)
+	cost::turns_required(&g, &st.path, &settings, from, ap as i32, target) as f64
 }

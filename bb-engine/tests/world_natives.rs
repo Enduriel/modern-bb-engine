@@ -155,7 +155,7 @@ fn world_natives_from_the_disassembly() {
 		&engine,
 		"getDistanceTo(x, y)",
 		r#"
-		// Probed: the (x, y) form takes axial Coords, and floats truncate.
+		// Probed: the (x, y) form takes axial Coords (and the original truncated floats).
 		local t0 = ::World.getTileSquare(20, 20);
 		if (t0.Coords.X != 20 || t0.Coords.Y != 10) wrong.push("t0 coords " + t0.Coords.X + "," + t0.Coords.Y);
 		foreach (c in [[23, 20, 3], [20, 23, 3], [22, 21, 2], [25, 24, 7], [17, 22, 4], [27, 15, 8]])
@@ -165,7 +165,9 @@ fn world_natives_from_the_disassembly() {
 			if (t0.getDistanceTo(t.Coords.X, t.Coords.Y) != c[2]) wrong.push("xy form to " + c[0] + "," + c[1]);
 		}
 		if (t0.getDistanceTo(0, 0) != 30 || t0.getDistanceTo(-5, 3) != 32 || t0.getDistanceTo(1000, 1000) != 1970) wrong.push("raw coords");
-		if (t0.getDistanceTo(20.7, 10.2) != 0) wrong.push("floats don't truncate");
+		// The original truncated floats; ours takes integers only.
+		try { t0.getDistanceTo(20.7, 10.2); wrong.push("floats accepted"); }
+		catch (e) { if (e.find("parameter 1 has an invalid type 'float' ; expected: 'integer'") == null) wrong.push("floats: " + e); }
 		try { t0.getDistanceTo(); wrong.push("no args accepted"); }
 		catch (e) { if (e != "No overload matching this argument list found") wrong.push("no args: " + e); }
 		"#,
@@ -246,9 +248,38 @@ fn world_natives_from_the_disassembly() {
 		]) {
 			local err = null;
 			try { call[1](); } catch (e) { err = e; }
-			local expected = call[0] + ": the roster id must be an integer (got " + call[2] + ")";
+			local expected = "parameter 1: the roster id must be an integer (got " + call[2] + ")";
 			if (err == null || err.find(expected) == null) wrong.push(call[0] + " took a " + call[2] + ": " + err);
 		}
+		"#,
+	);
+	// A roster takes a unit or a WeakTableRef to it (how the AI and skills hold units),
+	// and holds the unit itself either way.
+	check(
+		&engine,
+		"roster.add/remove(WeakTableRef)",
+		r#"
+		local bro = ::World.getPlayerRoster().getAll()[0];
+		local r = ::World.createRoster(424243);
+		r.add(::WeakTableRef(bro));
+		if (r.getSize() != 1 || r.getAll()[0] != bro) wrong.push("add(WeakTableRef) didn't add the brother himself");
+		r.remove(::WeakTableRef(bro));
+		if (r.getSize() != 0) wrong.push("remove(WeakTableRef) left him");
+		r.add(bro);
+		r.remove(bro);
+		if (r.getSize() != 0) wrong.push("remove(bro) left him");
+		// One whose unit is gone is no unit: nothing is added or removed.
+		local gone = ::WeakTableRef({});
+		r.add(gone);
+		if (r.getSize() != 0) wrong.push("a WeakTableRef to nothing was added");
+		r.add(bro);
+		r.remove(gone);
+		if (r.getSize() != 1) wrong.push("a WeakTableRef to nothing removed someone");
+		// Anything else is an error.
+		local err = null;
+		try { r.add({}); } catch (e) { err = e; }
+		if (err == null || err.find("expected a unit") == null) wrong.push("add took a plain table: " + err);
+		::World.deleteRoster(424243);
 		"#,
 	);
 }

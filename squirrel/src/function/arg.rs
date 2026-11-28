@@ -23,28 +23,27 @@ pub trait SqArg {
 	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<Self::Item<'a>, String>;
 }
 
+/// An integer argument: only an integer. (The original's Sqrat bindings took any value,
+/// a float truncated and anything else as garbage; a native that must take a float too
+/// says so with [`Truncating`](super::Truncating).)
 impl SqArg for i64 {
 	type Item<'a> = i64;
 	fn push_typemask(mask: &mut String) {
-		// Accept any value at the VM level (like `SqRef`); `from_sq` converts it as the
-		// original's Sqrat bindings do (float -> truncated, non-number -> 0, never an
-		// error). A strict `'i'` mask would reject calls the original accepts.
-		mask.push('.');
+		mask.push('i');
 	}
 	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<i64, String> {
-		Ok(vm.get_int_lenient(idx))
+		vm.strict_int(idx)
 	}
 }
 
+/// A float argument: a float or an integer (widened, which loses nothing).
 impl SqArg for f64 {
 	type Item<'a> = f64;
 	fn push_typemask(mask: &mut String) {
-		// As with `i64`: accept any value, then convert in `from_sq` (int -> widened,
-		// non-number -> 0.0), so an integer argument satisfies a float parameter.
-		mask.push('.');
+		mask.push('n');
 	}
 	fn from_sq<'a>(vm: &'a SQVM, idx: i64) -> Result<f64, String> {
-		Ok(vm.get_float_lenient(idx))
+		vm.strict_number(idx)
 	}
 }
 

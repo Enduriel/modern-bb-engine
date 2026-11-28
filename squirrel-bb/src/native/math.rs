@@ -8,7 +8,7 @@
 //! RNG (`rand`/`seedRandom`/`seedRandomString`) shares one [`Prng`] state, created
 //! once by the native installer and shared with `color.varyRGB`.
 
-use squirrel::{DynNumber, Native, Number, SQVM, SqStrongRef, SqTable};
+use squirrel::{DynNumber, Native, Number, SQVM, SqStrongRef, SqTable, Truncating};
 
 use super::overload::{make_dispatcher, overload_key};
 use super::prng::Prng;
@@ -63,7 +63,8 @@ pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 	};
 	let rand_2 = {
 		let p = prng.clone();
-		vm.make_closure(move |min: i64, max: i64| -> i64 { p.rand_range(min, max) })
+		// Vanilla passes floats (its maths on stats), taken truncated.
+		vm.make_closure(move |min: Truncating, max: Truncating| -> i64 { p.rand_range(min.0, max.0) })
 	};
 	let rand_dispatch = make_dispatcher(vm, "rand");
 

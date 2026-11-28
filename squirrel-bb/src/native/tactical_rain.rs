@@ -22,7 +22,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, Retained, SQVM, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqStrongRef, SqTable};
 
 use super::sprite_anim::{Anim, virtual_ms};
 use super::sprite_color::{SpriteColor, real_time};
@@ -243,9 +243,9 @@ impl State {
 pub(crate) struct TacticalRain(Rc<RefCell<State>>);
 
 /// Read the script settings table `t` into `s`.
-fn read_settings(vm: &SQVM, t: &SqStrongRef, s: &mut Settings) -> Result<(), String> {
+fn read_settings(vm: &SQVM, t: &SqTable, s: &mut Settings) -> Result<(), String> {
 	let float = |name: &str, v: &mut f32| {
-		if let Some(n) = t.get_member::<Number>(vm, name) {
+		if let Some(n) = t.get::<Number>(name) {
 			*v = n.0 as f32;
 		}
 	};
@@ -257,7 +257,7 @@ fn read_settings(vm: &SQVM, t: &SqStrongRef, s: &mut Settings) -> Result<(), Str
 	float("MaxAlpha", &mut s.max_alpha);
 	float("SplatAlpha", &mut s.splat_alpha);
 	let int = |name: &str, v: &mut i64| {
-		if let Some(n) = t.get_member::<Number>(vm, name) {
+		if let Some(n) = t.get::<Number>(name) {
 			*v = n.0 as i64;
 		}
 	};
@@ -265,13 +265,13 @@ fn read_settings(vm: &SQVM, t: &SqStrongRef, s: &mut Settings) -> Result<(), Str
 	int("MaxDrops", &mut s.max_drops);
 	int("NumSplats", &mut s.num_splats);
 	int("DropLifetime", &mut s.drop_lifetime_ms);
-	if let Some(b) = t.get_member::<bool>(vm, "ScaleDropsWithTime") {
+	if let Some(b) = t.get::<bool>("ScaleDropsWithTime") {
 		s.scale_with_time = b;
 	}
-	if let Some(brush) = t.get_member::<String>(vm, "SplatBrush") {
+	if let Some(brush) = t.get::<String>("SplatBrush") {
 		s.splat_brush = brush;
 	}
-	if let Some(d) = t.get_member::<SqStrongRef>(vm, "Direction") {
+	if let Some(d) = t.get::<SqStrongRef>("Direction") {
 		s.direction = crate::native::vec::position_f32(vm, &d, "buildRain")?;
 	}
 	Ok(())
@@ -359,10 +359,10 @@ impl TacticalRain {
 		// buildRain(settings): the rain anew.
 		let build = {
 			let st = self.0.clone();
-			vm.make_closure(move |vm: &SQVM, settings: Retained| -> Result<(), String> {
+			vm.make_closure(move |vm: &SQVM, settings: SqTable| -> Result<(), String> {
 				let mut s = st.borrow_mut();
 				let mut settings_now = s.settings.clone();
-				read_settings(vm, &settings.0, &mut settings_now)?;
+				read_settings(vm, &settings, &mut settings_now)?;
 				s.settings = settings_now;
 				s.generation += 1;
 				s.drops.clear();

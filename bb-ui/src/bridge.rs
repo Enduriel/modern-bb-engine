@@ -589,20 +589,22 @@ mod tests {
 	}
 
 	#[test]
-	fn data_js_cannot_hold_arrives_as_undefined() {
+	fn data_js_cannot_hold_is_an_error() {
+		// The original sends a function, instance or weakref given as the data as
+		// `undefined`; here the call raises and nothing reaches the page.
 		let (vm, bridge, page, _protocol) = setup();
-		vm.run_script(
-			r#"
-			::h <- ::UI.connect("WorldScreen", { function onScreenConnected() {} });
-			::h.asyncCall("setData", function () {});
-			"#,
-			"t",
-		)
-		.unwrap();
-		assert_eq!(
-			page.ran.borrow()[1],
-			r#"["t","callFromSQ","WorldScreen","","setData"]"#
-		);
+		vm.run_script(r#"::h <- ::UI.connect("WorldScreen", { function onScreenConnected() {} });"#, "t").unwrap();
+		let sent = page.ran.borrow().len();
+		for bad in [r#"::h.asyncCall("setData", function () {});"#, r#"::h.call("setData", ::h);"#] {
+			let error = vm.run_script(bad, "t").expect_err(bad);
+			assert!(error.contains("parameter 2 has an invalid type"), "{bad}: {error}");
+		}
+		assert_eq!(page.ran.borrow().len(), sent, "nothing was sent");
+		// At every depth.
+		let error = vm.run_script(r#"::h.asyncCall("setData", { items = [1, { icon = ::h }] });"#, "t").expect_err("nested instance");
+		assert!(error.contains("parameter 2: data.items[1].icon is an instance"), "{error}");
+		assert_eq!(page.ran.borrow().len(), sent, "nothing was sent");
+		vm.run_script(r#"::h.asyncCall("setData", [1, "a", null, true, { x = 2.5 }]);"#, "t").expect("JSON data");
 		bridge.clear();
 	}
 

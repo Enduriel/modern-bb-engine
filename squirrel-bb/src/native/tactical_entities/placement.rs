@@ -8,6 +8,7 @@ use std::rc::Rc;
 use squirrel::{SQVM, SqStrongRef};
 
 use super::{TacticalMachine, create_unit, ignore_missing, unit_identity};
+use crate::native::entity_arg::TacticalEntity;
 use crate::native::tactical_grid::{self, ObjectRemover, ObjectSpawner};
 
 type Machine = Rc<RefCell<TacticalMachine>>;
@@ -174,23 +175,23 @@ pub(super) fn object_remover(m: &Machine) -> ObjectRemover {
 /// `Tactical.addEntityToMap(entity, x, y)`: place an existing entity (a brother from
 /// the roster) at axial `(x, y)` and run its `onPlacedOnMap`. Already placed: the
 /// original only logs an error.
-pub(super) fn add_to_map(m: &Machine, vm: &SQVM, entity: &SqStrongRef, q: i64, r: i64) -> Result<(), String> {
+pub(super) fn add_to_map(m: &Machine, vm: &SQVM, entity: &TacticalEntity, q: i64, r: i64) -> Result<(), String> {
 	let (idx, placed, is_actor, grid) = {
 		let machine = m.borrow();
 		let idx = *machine
 			.by_identity
-			.get(&super::unit_identity(vm, entity))
+			.get(&entity.identity)
 			.ok_or("addEntityToMap: not a tactical entity")?;
 		let rec = &machine.units[idx];
 		(idx, rec.tile.is_some(), rec.is_actor, machine.grid.clone().ok_or("no battle map")?)
 	};
 	if placed {
-		eprintln!("TacticalScene: Entity already placed on tactical map!");
+		eprintln!("TacticalScene: TacticalEntity already placed on tactical map!");
 		return Ok(());
 	}
 	let tile = grid.borrow().idx_axial(q, r).ok_or_else(|| format!("addEntityToMap: ({q}, {r}) is off the map"))?;
 	place(m, idx, tile, is_actor)?;
-	ignore_missing(entity.call_method(vm, "onPlacedOnMap", ()))
+	ignore_missing(entity.value.call_method(vm, "onPlacedOnMap", ()))
 }
 
 /// `Tactical.spawnEntity(path, …)` at tile `tile`: create the entity, put it on the
@@ -217,7 +218,7 @@ pub(super) fn spawn_at(m: &Machine, vm: &SQVM, path: &str, tile: usize, parent: 
 	if let Some(occupant) = occupant {
 		// The original's warning, then (ours only) who asked: the spawned script, the
 		// occupant's class and the script stack.
-		eprintln!("TacticalScene: Spawned Entity at ({},{}) although the tile is already occupied.", coords.0, coords.1);
+		eprintln!("TacticalScene: Spawned TacticalEntity at ({},{}) although the tile is already occupied.", coords.0, coords.1);
 		eprintln!("{}", occupied_spawn_context(vm, path, &occupant));
 	}
 	super::set_parent_id(vm, &entity, parent);

@@ -23,7 +23,7 @@
 
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Retained, SQVM, SqStrongRef, Variadic};
+use squirrel::{ClassBuilder, Native, Retained, SQVM, SqStrongRef, Truncating, Variadic};
 
 use super::color::{color_argb, color_object};
 use crate::native::Sprites;
@@ -180,11 +180,7 @@ pub(crate) fn members<H: SpriteHandle>(b: ClassBuilder<H>, kind: Kind<H>) -> Cla
 	.method("getBrush", move |h: &mut H, vm: &SQVM| -> Option<SqStrongRef> {
 		h.with(|s| get_with.brush_object(vm, s.brush()))
 	})
-	.method("setOffset", |h: &mut H, vm: &SQVM, offset: Retained| -> Result<(), String> {
-		let (x, y) = crate::native::vec::position(vm, &offset.0, "setOffset")?;
-		h.with_mut(|s| s.set_offset(x, y));
-		Ok(())
-	})
+	.method("setOffset", |h: &mut H, crate::native::vec::Position(x, y): crate::native::vec::Position| h.with_mut(|s| s.set_offset(x, y)))
 	.method("setHorizontalFlipping", |h: &mut H, on: bool| h.with_mut(|s| s.set_flag(Flag::Flipped, on)))
 	.method("isFlippedHorizontally", |h: &mut H| h.with(|s| s.flag(Flag::Flipped)))
 	// Its brush's frames (see `sprite_anim`).
@@ -194,8 +190,8 @@ pub(crate) fn members<H: SpriteHandle>(b: ClassBuilder<H>, kind: Kind<H>) -> Cla
 	})
 	.method("stop", |h: &mut H, _a: Variadic<Retained>| h.with_mut(|s| s.anim_mut().stop()))
 	.method("finish", |h: &mut H, _a: Variadic<Retained>| h.with_mut(|s| s.anim_mut().finish()))
-	.method("fade", move |h: &mut H, vm: &SQVM, color: SqStrongRef, ms: i64| -> Result<(), String> {
-		let target = color_argb(vm, &color).ok_or("fade: not a color")?;
+	.method("fade", move |h: &mut H, vm: &SQVM, color: Native<crate::native::color::Color>, ms: i64| -> Result<(), String> {
+		let target = color.0.argb;
 		h.with_mut(|s| s.color_mut().fade_to(target, ms, real_time(vm), false));
 		moved_fade(h);
 		Ok(())
@@ -212,7 +208,9 @@ pub(crate) fn members<H: SpriteHandle>(b: ClassBuilder<H>, kind: Kind<H>) -> Cla
 		h.with_mut(|s| s.color_mut().fade_out(ms, real_time(vm), true));
 		moved_hide(h);
 	})
-	.method("fadeToAlpha", move |h: &mut H, vm: &SQVM, alpha: i64, ms: i64| {
+	// Vanilla's flying skull passes a float duration, taken truncated.
+	.method("fadeToAlpha", move |h: &mut H, vm: &SQVM, alpha: i64, ms: Truncating| {
+		let ms = ms.0;
 		h.with_mut(|s| s.color_mut().fade_to_alpha(alpha, ms, real_time(vm)));
 		moved_alpha(h);
 	})

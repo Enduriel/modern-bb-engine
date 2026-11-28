@@ -7,7 +7,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Retained, SQVM, SqStrongRef};
+use squirrel::{Native, SQVM, SqStrongRef};
+use crate::native::tactical_grid::TileHandle;
 
 use super::{TacticalMachine, ignore_missing};
 use crate::native::overload::single_overload;
@@ -73,9 +74,9 @@ pub(super) fn unit_natives(vm: &mut SQVM, m: &Machine) -> Vec<(&'static str, SqS
 	// `tile`.
 	let update_visibility = {
 		let m = m.clone();
-		vm.make_closure(move |vm: &SQVM, tile: Retained, vision: i64, faction: i64| -> Result<(), String> {
+		vm.make_closure(move |vm: &SQVM, tile: Native<TileHandle>, vision: i64, faction: i64| -> Result<(), String> {
 			let grid = m.borrow().grid.clone().ok_or("updateVisibility: no battle map")?;
-			let from = tactical_grid::tile_id_of(&grid, vm, &tile.0).ok_or("updateVisibility: expected a tile")?;
+			let from = tile.0.id;
 			let mut occ = occupants(&m);
 			let sightings = grid.borrow_mut().update_visibility(&mut occ, from, vision, faction);
 			let viewer = m.borrow().record(vm.this_identity()).map(|r| r.entity.clone());

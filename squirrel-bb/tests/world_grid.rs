@@ -120,7 +120,7 @@ fn stub_visual_methods_are_noops() {
 		// Visual/detail methods accept any args and don't throw (no-op stubs).
 		t.clear();
 		t.setBrush("ground.brush");
-		t.spawnDetail("rock", 0, 1.0);
+		t.spawnDetail("rock", 0, 0);
 		t.clearAllBut(3);
 		t.setColor(123);
 		"#,

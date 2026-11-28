@@ -62,6 +62,46 @@ fn storages_round_trip_like_the_original() {
 		.expect("storages behave like the original's");
 }
 
+/// `writeString` and `writeBool` take any value, converted as the original's do (with a
+/// warning), as vanilla's flags save a null or table value with `writeString`; the
+/// metadata's strings and the number writes are typed.
+#[test]
+fn string_and_bool_writes_convert_any_value() {
+	let engine = Engine::new(NoScripts);
+	engine
+		.run_script(
+			r#"
+			local w = ::PersistenceManager.createStorage("bb_probe_lenient");
+			w.beginWrite();
+			w.writeString(null); w.writeString({ A = 1 }); w.writeString(2.5); w.writeString("ok");
+			w.writeBool(null); w.writeBool({}); w.writeBool(0); w.writeBool(true);
+			foreach (bad in [@() w.writeU8("x"), @() w.getMetaData().setString("k", null)])
+			{
+				local raised = false;
+				try { bad(); } catch (e) { raised = true; }
+				assert(raised);
+			}
+			w.endWrite();
+
+			local r = ::PersistenceManager.loadStorage("bb_probe_lenient");
+			r.beginRead();
+			assert(r.readString() == "(null : 0x00000000)");
+			local table = r.readString();
+			assert(table.find("(table : 0x") == 0);
+			assert(r.readString() == "2.5");
+			assert(r.readString() == "ok");
+			assert(r.readBool() == false);
+			assert(r.readBool() == true);
+			assert(r.readBool() == false);
+			assert(r.readBool() == true);
+			r.endRead();
+			::PersistenceManager.deleteStorages();
+			"#,
+			"lenient writes",
+		)
+		.expect("string and bool writes take any value");
+}
+
 #[test]
 fn enumerate_files_takes_one_argument_and_null_lists_nothing() {
 	let engine = Engine::new(NoScripts);

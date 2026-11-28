@@ -40,17 +40,19 @@ fn the_settings_stick_save_and_load() {
 	run(&engine, "local c = ::Settings.getControlSettings(); c.UseDragStyleScrolling = false; c.UseHardwareCursor = true;");
 	assert_eq!(eval(&engine, "::Settings.getControlSettings().UseDragStyleScrolling"), "false");
 	assert_eq!(eval(&engine, "::Settings.getControlSettings().UseHardwareCursor"), "true");
-	// A bool property takes any value by its truth (probed: `= 0` reads back false).
-	run(&engine, "::Settings.getControlSettings().UseHardwareCursor = 0;");
-	assert_eq!(eval(&engine, "::Settings.getControlSettings().UseHardwareCursor"), "false");
-	run(&engine, "::Settings.getControlSettings().UseHardwareCursor = 1;");
+	// A bool property takes only a bool (the original took any value by its truth: `= 0`
+	// read back false).
+	let error = engine.run_script("::Settings.getControlSettings().UseHardwareCursor = 0;", "settings").expect_err("not a bool");
+	assert!(error.contains("property 'UseHardwareCursor': the value has an invalid type 'integer' ; expected: 'bool'"), "{error}");
+	assert_eq!(eval(&engine, "::Settings.getControlSettings().UseHardwareCursor"), "true");
 
-	// Hardware sound is kept; its argument converts as a bool parameter does.
+	// Hardware sound is kept; its argument is a bool.
 	run(&engine, "::Settings.setHardwareSound(false);");
 	assert_eq!(eval(&engine, "::Settings.isHardwareSound()"), "false");
-	run(&engine, "::Settings.setHardwareSound(1);");
+	run(&engine, "::Settings.setHardwareSound(true);");
 	assert_eq!(eval(&engine, "::Settings.isHardwareSound()"), "true");
-	run(&engine, "::Settings.setHardwareSound(0);");
+	engine.run_script("::Settings.setHardwareSound(1);", "settings").expect_err("not a bool");
+	run(&engine, "::Settings.setHardwareSound(false);");
 
 	// save(): everything, as the Options screen's helpers leave it.
 	run(

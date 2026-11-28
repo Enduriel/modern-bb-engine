@@ -20,13 +20,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{ClassBuilder, Number, Retained, SQVM, SqArray, SqStrongRef, SqTable, StackArgs, This, Variadic};
+use squirrel::{ClassBuilder, Native, Number, SQVM, SqArray, SqStrongRef, SqTable, StackArgs, This};
 
-use super::{TacticalMachine, UnitSpriteData, unit_identity};
+use super::{TacticalMachine, UnitSpriteData};
 use crate::enums::ShakeType;
-use crate::native::color::color_argb;
+use crate::native::color::Color;
+use crate::native::entity_arg::TacticalEntity;
 use crate::native::overload::{Overload, overload_key};
-use crate::native::tactical_grid;
+use crate::native::tactical_grid::TileHandle;
 
 type Machine = Rc<RefCell<TacticalMachine>>;
 
@@ -118,9 +119,9 @@ pub(super) fn build_class(vm: &mut SQVM) -> squirrel::SqClass<ShakerHandle> {
 	ClassBuilder::<ShakerHandle>::new("TacticalShaker")
 		.method(
 			&overload_key("shake", 3),
-			|s: &mut ShakerHandle, vm: &SQVM, entity: Retained, tile: Retained, kind: Number| -> Result<(), String> {
+			|s: &mut ShakerHandle, vm: &SQVM, entity: TacticalEntity, tile: Native<TileHandle>, kind: i64| -> Result<(), String> {
 				let args = Args {
-					kind: ShakeType::from_code(kind.0 as i64),
+					kind: ShakeType::from_code(kind),
 					color: 0xffff_ffff,
 					highlight: 0,
 					factor: 0.0,
@@ -128,46 +129,48 @@ pub(super) fn build_class(vm: &mut SQVM) -> squirrel::SqClass<ShakerHandle> {
 					layers: Vec::new(),
 					recover: 1.0,
 				};
-				shake(&s.0, vm, &entity.0, &tile.0, args)
+				shake(&s.0, vm, &entity, tile.0.id, args)
 			},
 		)
-		.method(&overload_key("shake", 9), |s: &mut ShakerHandle, vm: &SQVM, args: Variadic<Retained>| -> Result<(), String> {
-			let a = &args.0;
-			if a.len() != 9 {
-				return Err("No overload matching this argument list found".into());
-			}
-			let number = |i: usize| a[i].0.get_value::<Number>(vm).map(|n| n.0 as f32).ok_or_else(|| format!("shake: argument {} is not a number", i + 1));
-			let color = |i: usize| color_argb(vm, &a[i].0).ok_or_else(|| format!("shake: argument {} is not a color", i + 1));
-			let layers = a[7]
-				.0
-				.get_value::<SqArray>(vm)
-				.map(|l| l.iter::<String>().collect())
-				.ok_or("shake: argument 8 is not an array")?;
-			let args = Args {
-				kind: ShakeType::from_code(number(2)? as i64),
-				color: color(3)?,
-				highlight: color(4)?,
-				factor: number(5)?,
-				saturation: number(6)?,
-				layers,
-				recover: number(8)?,
-			};
-			shake(&s.0, vm, &a[0].0, &a[1].0, args)
-		})
+		.method(
+			&overload_key("shake", 9),
+			|s: &mut ShakerHandle,
+			 vm: &SQVM,
+			 entity: TacticalEntity,
+			 tile: Native<TileHandle>,
+			 kind: i64,
+			 color: Native<Color>,
+			 highlight: Native<Color>,
+			 factor: Number,
+			 saturation: Number,
+			 layers: SqArray,
+			 recover: Number|
+			 -> Result<(), String> {
+				let args = Args {
+					kind: ShakeType::from_code(kind),
+					color: color.0.argb,
+					highlight: highlight.0.argb,
+					factor: factor.0 as f32,
+					saturation: saturation.0 as f32,
+					layers: layers.iter::<String>().collect(),
+					recover: recover.0 as f32,
+				};
+				shake(&s.0, vm, &entity, tile.0.id, args)
+			},
+		)
 		.native_method("shake", {
 			let overload = Overload::new("shake");
 			move |vm: &SQVM, this: This, args: StackArgs| overload.dispatch(vm, this, args)
 		})
-		.method("cancel", |s: &mut ShakerHandle, vm: &SQVM, entity: Retained| {
-			let identity = unit_identity(vm, &entity.0);
-			cancel(&s.0, vm, identity);
+		.method("cancel", |s: &mut ShakerHandle, vm: &SQVM, entity: TacticalEntity| {
+			cancel(&s.0, vm, entity.identity);
 		})
 		.build(vm)
 }
 
 /// `shake(...)`: start one, unless the unit is already shaking.
-fn shake(m: &Machine, vm: &SQVM, entity: &SqStrongRef, tile: &SqStrongRef, a: Args) -> Result<(), String> {
-	let identity = unit_identity(vm, entity);
+fn shake(m: &Machine, vm: &SQVM, entity: &TacticalEntity, tile: usize, a: Args) -> Result<(), String> {
+	let identity = entity.identity;
 	let start = now(vm)?;
 	let mut machine = m.borrow_mut();
 	let Some(&unit) = machine.by_identity.get(&identity) else { return Ok(()) };
@@ -177,7 +180,7 @@ fn shake(m: &Machine, vm: &SQVM, entity: &SqStrongRef, tile: &SqStrongRef, a: Ar
 	let grid = machine.grid.clone().ok_or("shake: no battle map")?;
 	let (src, own) = {
 		let g = grid.borrow();
-		let src = tactical_grid::tile_id_of(&grid, vm, tile).and_then(|id| g.tiles.get(id)).map(|t| t.world_pos());
+		let src = g.tiles.get(tile).map(|t| t.world_pos());
 		let rec = &machine.units[unit];
 		let own = rec.tile.and_then(|id| g.tiles.get(id)).map_or(rec.local, |t| t.world_pos());
 		(src.ok_or("shake: not a tile")?, own)
