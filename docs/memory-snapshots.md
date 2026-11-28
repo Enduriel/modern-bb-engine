@@ -27,11 +27,14 @@ is still being written is skipped (log.html says so).
 ## Where it goes
 
 Into a new folder `memory-<time>/` (the time in UTC, e.g.
-`memory-2026-10-24T09-30-12.345Z`) in the game's log folder, beside `log.html`: by
-default `battle-brothers-modern/` in the user's data folder (`~/.local/share` on Linux,
-`%APPDATA%` on Windows, `~/Library/Application Support` on macOS), or the folder `--logs`
-names. log.html says when one starts and where it was written, and lists any part that
-failed.
+`memory-2026-10-24T09-30-12.345Z`) in bb's own folder `battle-brothers-modern/` in the
+user's data folder: `%APPDATA%` on Windows, `~/.local/share` on Linux (or
+`$XDG_DATA_HOME`), `~/Library/Application Support` on macOS. That is where the log is
+too, except on Windows, where the log is in the original's `Documents\Battle Brothers`:
+Documents is often synced by OneDrive, and a snapshot can take tens of MB (a V8 heap snapshot
+100 MB and more), so the snapshots stay out of it. With `--logs` or `BB_LOGS_DIR`, they go in
+the log folder named, beside `log.html`. log.html says when one starts and where it was
+written, and lists any part that failed.
 
 ## What's in it
 

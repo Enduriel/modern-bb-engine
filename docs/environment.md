@@ -14,7 +14,7 @@ otherwise.
 | `BB_STEAM_API=PATH` | Load Steam's library from `PATH` (as `--steam-api`). |
 | `BB_NO_MODS=1` | Play vanilla (as `--no-mods`): the install's mods are mounted by default. |
 | `BB_SAVES_DIR=DIR` | Keep the saves in `DIR` (`--saves` overrides it; empty is as if unset). By default `bb` keeps them in the original game's savegames folder (`Documents\Battle Brothers\savegames` on Windows; on Linux the same in the Proton prefix of the Steam install played, if the original has run there), else in `battle-brothers-modern/savegames` in the user's data folder; `saves.dir` in the settings file names another (see `bb-app/src/saves/mod.rs`). Only one `bb` at a time plays from a folder: a second one started on it says the game is already running and ends (`bb-app/src/saves/lock.rs`); `bb`s on different folders run side by side. The tests always keep theirs in a folder of their own. |
-| `BB_LOGS_DIR=DIR` | Write `log.html`, `cef.log` and the earlier sessions' `logs/` to `DIR`, not to `battle-brothers-modern/` in the user's data folder (`--logs` does the same). |
+| `BB_LOGS_DIR=DIR` | Write `log.html`, `cef.log` and the earlier sessions' `logs/` to `DIR` (`--logs` overrides it; empty is as if unset). By default they go in `battle-brothers-modern/`: on Windows in the original game's folder (`Documents\Battle Brothers\battle-brothers-modern`, beside the original's own `log.html`, following a Documents moved elsewhere), else in the user's data folder; if the original's folder can't be made or written, bb's own folder in the user's data folder, and the log says so (see `bb-app/src/logs/folder.rs`). |
 | `BB_SCRIPT_CACHE=DIR` | Keep the compiled-script cache in `DIR` (default `scripts` in the engine's cache folder: `bb-modern-engine` in `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS); `off` or `0` turns the cache off. |
 | `BB_SHEET_CACHE=DIR` | Keep the engine's own sprite sheets (each atlas's frames cut out, see `bb_assets::sheet_cache`) in `DIR`, not under the engine's cache folder; `off` keeps none. |
 | `BB_AUDIO_BUFFER=FRAMES` | The sound device's buffer, in frames (default: the device's). |
@@ -35,7 +35,7 @@ otherwise.
 | `BB_UI_SLOW_CALLS=MS` | Log every call between the game and the page that takes at least `MS` milliseconds (`0`: all of them), to stderr. |
 | `BB_PAGE_REST_LOG=1` | Log each change in whether the page rests between frames, and every 1,000 frames what gave it its turns. |
 
-A memory snapshot needs no variable: Ctrl+Shift+F11, or `SIGUSR1` on Linux and macOS, writes one into the log folder (`docs/memory-snapshots.md`).
+A memory snapshot needs no variable: Ctrl+Shift+F11, or `SIGUSR1` on Linux and macOS, writes one into the log folder (on Windows into `%APPDATA%\battle-brothers-modern`, not the log's `Documents` folder; `docs/memory-snapshots.md`).
 
 Without any of these, a page that keeps the game waiting is a warning in log.html (tag `UI`, and on stderr), with its time to the millisecond: a park answered a second or more after it was asked (`the page parked 1.402 s after it was asked to`), one not answered within 5 s, and a call into the page not answered within 5 s.
 | `BB_UPDATE_CHECK_URL=URL` | Ask `URL` instead of GitHub's API for the latest release (the update notice, `bb-app/src/update_check`): a local server's, for testing the notice. The window tests and the scripts that start `bb` (`frame_breakdown.py`, `player_capture.py`'s .bat, `windows_cross.py`) point it at a local port where nothing listens, so none of them asks GitHub. |

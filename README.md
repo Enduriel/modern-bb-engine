@@ -92,15 +92,20 @@ already running.
 
 ### Where things are
 
-`bb` keeps its settings and logs in a folder of its own, `battle-brothers-modern`. It
-never reads or changes the original's `config.cfg`, so its video, sound and control
-settings start fresh.
+`bb` keeps its settings and logs in folders of its own, `battle-brothers-modern`. It
+never reads or changes the original's `config.cfg` or `log.html`, so its video, sound
+and control settings start fresh.
 
-| | Settings file | Logs, and the saves when not in the original's folder |
-| --- | --- | --- |
-| Windows | `%APPDATA%\battle-brothers-modern\settings.cfg` | `%APPDATA%\battle-brothers-modern\` |
-| macOS | `~/Library/Application Support/battle-brothers-modern/settings.cfg` | `~/Library/Application Support/battle-brothers-modern/` |
-| Linux | `~/.config/battle-brothers-modern/settings.cfg` | `~/.local/share/battle-brothers-modern/` |
+| | Settings file | Logs | The saves when not in the original's folder |
+| --- | --- | --- | --- |
+| Windows | `%APPDATA%\battle-brothers-modern\settings.cfg` | `Documents\Battle Brothers\battle-brothers-modern\` | `%APPDATA%\battle-brothers-modern\savegames\` |
+| macOS | `~/Library/Application Support/battle-brothers-modern/settings.cfg` | `~/Library/Application Support/battle-brothers-modern/` | `~/Library/Application Support/battle-brothers-modern/savegames/` |
+| Linux | `~/.config/battle-brothers-modern/settings.cfg` | `~/.local/share/battle-brothers-modern/` | `~/.local/share/battle-brothers-modern/savegames/` |
+
+On Windows the logs are next to the original's own `log.html` in `Documents\Battle
+Brothers` (wherever Documents is, OneDrive's included), in a folder of their own; if
+that folder can't be made, they go in `%APPDATA%\battle-brothers-modern\` and the log
+says so.
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are followed when set. `bb` reads the
 settings file when it starts.
@@ -193,7 +198,9 @@ Report it where you got `bb`, and send both log files of the session that went w
 - `log.html`: the game's log, in the original's format, with script errors;
 - `cef.log`: the UI's (Chromium's) log.
 
-Both are in `bb`'s folder for logs (see [Where things are](#where-things-are)). Each
+Both are in `bb`'s folder for logs (see [Where things are](#where-things-are)): on
+Windows `Documents\Battle Brothers\battle-brothers-modern`, not the original's
+`log.html` one folder up. Each
 start packs the previous session's logs into the `logs` folder there, as
 `log-<time>.zip` and `cef-<time>.zip` (the time it started, in UTC), so after a crash
 and a new start, send the newest pair from `logs`. Say which mods you had installed;
