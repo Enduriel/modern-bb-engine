@@ -282,3 +282,235 @@ else
 	// The original's pan: move the position into its narrow band as before.
 }
 ```
+
+## Transpiler hooks: changing a function's code (`ModernEngine.Transpiler`, 0.4.0)
+
+Hook frameworks wrap a function: your code runs before or after it. A transpiler changes
+the function itself, like Harmony's transpilers: a value in the middle of it, a call
+into your own code at a point inside it, a step removed. The game ships compiled
+scripts only, so a transpiler works on the function's compiled code, its bytecode.
+
+You register a transpiler for a function in a script before that script loads. When the
+script loads, the engine hands the transpiler the function's code; whatever the
+transpiler leaves is checked and loaded in place of the original. Every closure made
+from that function runs the changed code: every class level `inherit` and `new` make,
+and every wrapper Modern Hooks or mod_hooks puts around it. There is no wrapper and no
+cost per call.
+
+The original game has none of this, so a mod that uses it requires the modern engine
+(see the first section).
+
+```squirrel
+// scripts/!mods_preload/mod_my_mod.nut
+local mod = ::Hooks.register("mod_my_mod", "1.0.0", "My Mod");
+mod.require("mod_modern_engine >= 0.4.0");
+mod.queue(function() {
+	::ModernEngine.Transpiler.add("mod_my_mod", "scripts/skills/actives/slash", "onUse", function( _code ) {
+		// The 0.25 the function multiplies by becomes 0.4 (other uses of 0.25 stay).
+		_code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(0.4);
+		// Before the call to getHitchance, call our own function with two of the
+		// function's locals.
+		_code.matcher()
+			.find(::ModernEngine.Op.Call, { callee = "getHitchance" })
+			.insertBefore(_code.callHook(::MyMod.onBeforeHitchance, ["this", "_targetTile"]));
+	});
+});
+```
+
+### Registering
+
+`::ModernEngine.Transpiler.add(modID, script, function, transpiler)`:
+
+- `modID`: your mod's id. Errors name it.
+- `script`: the script's path, as `this.new` takes it (`"scripts/skills/actives/slash"`).
+  Your mod's own scripts work too.
+- `function`: which function in that script (see "Naming a function" below).
+- `transpiler`: a function taking the code object, `_code`. It changes the code through
+  `_code`'s methods; what it returns is ignored. `_code` can only be used until the
+  transpiler returns.
+
+`add` throws if the script has already loaded ("register transpilers before it loads"),
+if there is no such script, or if `function` names no function there or several (the
+error lists the functions there are). A script loads when something first includes it
+or makes one of its classes, so register early: in `!mods_preload`, or in a Modern Hooks
+queue function. A script another mod already used by then has loaded, and `add` says
+so.
+
+Several transpilers can change one function. They run in the order they were added, each
+on what the one before it left, so mods change it in their Modern Hooks load order.
+
+### Naming a function
+
+A function is named by the names of the functions it is declared in, from the script's
+top level down, joined by `.`:
+
+| `function` | Is |
+| --- | --- |
+| `"onUse"` | `onUse` declared in the script's body: a class method in the table given to `inherit`, or a function at the top level |
+| `"onUse.inner"` | `inner`, declared inside `onUse` |
+| `"bar#1"` | the second function named `bar` under the same parent, counted from 0 in source order, when there are several |
+| `"onUse.#0"` | the first anonymous function (`function () {}`, `@() …`) inside `onUse` |
+| `""` | the script's top-level body itself |
+
+A function's name is the one in its declaration: `function bar()` in a table or class,
+or `local function bar()`, is `bar`; `function a::b::c()` is `c`; `x = function () {}`
+is anonymous. Only that nesting is in the compiled code: the table, class or local a
+function is stored in isn't, so it is no part of the name. The script and the function
+are separate arguments, so `("scripts/foobar", "foo.bar")` and `("scripts/foobar/bar",
+"foo")` can't be confused.
+
+To see what there is, without loading the script:
+
+- `::ModernEngine.Transpiler.listFunctions(script)` returns an array of
+  `{ path, name, line, params }`, one for each function in the script, in source order:
+  `path` is the name `add` takes, `name` the declared name (`null` when anonymous),
+  `line` the source line it starts on, `params` its parameters' names (`this` first).
+  `line` is the original source's line, which the decompiled scripts' line numbers can
+  differ from.
+- `::ModernEngine.Transpiler.printFunctions(script)` logs the same list.
+- `::ModernEngine.Transpiler.disassemble(script, function)` returns that function's code
+  as text, one instruction per line (also `_code.disassemble()`, for the code as it is
+  while you change it).
+
+These read the file that would load (a mod's copy over the game's) and never run it,
+so they don't count as loading it.
+
+### Instructions
+
+The code is a list of instructions, numbered from 0. An instruction is a table:
+
+```squirrel
+{ op = ::ModernEngine.Op.Load, a = 3, b = 0, c = 0, d = 0, target = null }
+```
+
+`op` is the opcode (`::ModernEngine.Op` holds them by name; the name itself, `"Load"`,
+works too), `a` to `d` its four operands, and `target`, for an instruction that jumps,
+the number of the instruction it jumps to. Read back (`get`), it also has `line`, the
+source line the instruction reports in errors, and `literal`, the value of the literal
+it reads when it reads one. When you give an instruction, keys you leave out are 0 (in
+`set`: unchanged), and a register operand can be the name of a parameter or local
+(`"this"`, `"_targetTile"`) where the instruction goes.
+
+Jumps go to an instruction, not a distance, so inserting and removing never breaks them.
+Code inserted in front of an instruction that jumps land on is skipped by those jumps;
+pass `takeJumps` (or call `retarget`) when the jumps should run it. Code inserted in
+front of an instruction reports its source line; code inserted after one, that one's.
+
+`_code`'s methods:
+
+| Method | Does |
+| --- | --- |
+| `len()` | The number of instructions |
+| `get(i)`, `set(i, instruction)` | Read or change instruction `i` |
+| `find(op, filter = null, from = 0)` | The number of the first instruction from `from` on with opcode `op` (`null`: any) that matches `filter`. Throws when there is none |
+| `findAll(op = null, filter = null)` | The numbers of all that match (maybe none) |
+| `insertBefore(i, instructions)`, `insertAfter(i, instructions)` | Insert one instruction table or an array of them; returns where the first went |
+| `remove(i, count = 1)` | Remove instructions. Jumps to a removed one go to the one after it |
+| `retarget(from, to)` | Send the jumps to instruction `from` to `to` instead |
+| `matcher()` | A matcher over this code (below) |
+| `callHook(function, arguments = [], into = null)` | The instructions that call `function` (any function: yours, a closure, a native) with `this` the root table and `arguments` (an array of registers or locals' names), and store what it returns in `into` (a register or a local's name; dropped when `null`). For `insertBefore`/`insertAfter`. It uses new registers, so no local is touched |
+| `getLiterals()`, `getLiteral(i)`, `setLiteral(i, value)`, `findLiteral(value)`, `addLiteral(value)` | The function's literal table. `setLiteral` changes every instruction reading that literal; a matcher's `setLiteral` changes one. Any value can be a literal, a function or table too. `findLiteral` throws when there is none |
+| `allocTemp()` | A new register no local uses |
+| `registerOf(name, at = 0)` | The register of a parameter or local alive at instruction `at` |
+| `getParams()` | The parameters' names, `this` first |
+| `disassemble()` | The code as text |
+| `getScript()`, `getFunction()` | What this is the code of |
+
+A filter is a table with any of: `a`, `b`, `c`, `d` (that operand's value), `literal`
+(the value of a literal the instruction reads), `callee` (for a `Call`: the name of the
+function it calls, when it was looked up by name, as `this.getHitchance(…)`,
+`getHitchance(…)` and `::Math.rand(…)` are), `target` (the instruction a jump goes to).
+
+A matcher walks the code from the start. `find(op, filter = null)` moves it to the next
+instruction that matches, after the one it found last, and throws when there is none.
+Then: `get()`, `set(instruction)`, `pos()` (its number), `setLiteral(value)` (gives that
+instruction a literal of its own: others that read the old one keep it),
+`insertBefore(instructions, takeJumps = false)`, `insertAfter(instructions)`, and
+`remove()`. Each returns the matcher, so calls chain. A matcher keeps to the instruction
+it found while `_code` inserts or removes others; once that instruction is removed, its
+methods throw.
+
+### When it goes wrong
+
+Lookups that find nothing throw, naming what they looked for: a game update can change
+the code you expect, and a transpiler that did nothing would hide that. A transpiler
+that throws, or whose code fails the checks below, changes nothing: the function loads
+as the transpilers before it left it, and the error, naming your mod, the script and the
+function, is logged and shown in Modern Hooks' popup.
+
+The VM doesn't check its code: a wrong register, literal or jump would corrupt memory
+instead of raising an error. So every transpiler's result is checked before it loads,
+and rejected (with the instruction at fault) unless:
+
+- every register is below the function's register count (0xFF where an operand allows
+  "none"), and literals, outer values and nested functions are in their tables;
+- comparison, bitwise and kind operands are ones the VM handles;
+- a call's registers (its first plus its argument count, at least 1 for `this`) and the
+  register runs of `LoadNulls`, `Foreach` and `Yield` are inside the registers;
+- jumps go to an instruction of the function, and no path runs past its last;
+- exception traps (`PushTrap`/`PopTrap`) balance: every path reaches an instruction with
+  the same number pushed, never pops more than it pushed, and returns with none;
+- `Yield` is only in a generator; `NewObj` reserves between 0 and 2^20 slots;
+  `LoadFloat` and a float `AppendArray` aren't used (they can't hold a float in this
+  64-bit VM: load a literal).
+
+What a transpiler can't change: the function's parameters, the outer values it reads,
+the functions declared in it, and whether it is a generator or takes `...`.
+
+### Opcodes
+
+Opcodes are the VM's. A later engine may change them; this section will say so, and
+which release did. `rN` is a register, `lit` a literal's index, `→` a jump.
+
+| `ModernEngine.Op` | `a` | `b` | `c` | `d` | Does |
+| --- | --- | --- | --- | --- | --- |
+| `Line` (0) | | line | | | Marks a line for the debugger |
+| `Load` (1) | rA | lit | | | rA = literal |
+| `LoadInt` (2) | rA | integer | | | rA = the integer |
+| `LoadFloat` (3) | | | | | Not allowed (see above) |
+| `DLoad` (4) | rA | lit | rC | lit | rA = literal b, rC = literal d |
+| `TailCall` (5) | like `Call` | | | | Returns what the call returns |
+| `Call` (6) | result r or 0xFF | function r | first argument r (`this`) | argument count | Calls |
+| `PrepCall` (7) | rA | key r | object r | rD | rA = object[key], rD = object |
+| `PrepCallK` (8) | rA | key lit | object r | rD | rA = object[literal], rD = object |
+| `GetK` (9) | rA | key lit | object r | | rA = object[literal] |
+| `Move` (10) | rA | rB | | | rA = rB |
+| `NewSlot` (11) | result r or 0xFF | object r | key r | value r | object[key] <- value |
+| `Delete` (12) | rA | object r | key r | | rA = delete object[key] |
+| `Set` (13) | result r or 0xFF | object r | key r | value r | object[key] = value |
+| `Get` (14) | rA | object r | key r | | rA = object[key] |
+| `Eq` (15), `Ne` (16) | rA | rB, or lit when d ≠ 0 | rC | flag | rA = rC == (or !=) b |
+| `Add` (17) `Sub` `Mul` `Div` `Mod` (21) | rA | rB | rC | | rA = rC + (−, ×, ÷, %) rB |
+| `BitW` (22) | rA | rB | rC | 0 `&`, 2 `\|`, 3 `^`, 4 `<<`, 5 `>>`, 6 `>>>` | rA = rC op rB |
+| `Return` (23) | 0xFF: no value | value r | | | Returns |
+| `LoadNulls` (24) | first r | count | | | null into the registers |
+| `LoadRoot` (25) | rA | | | | rA = the root table |
+| `LoadBool` (26) | rA | 0 or 1 | | | rA = the bool |
+| `DMove` (27) | rA | rB | rC | rD | rA = rB, rC = rD |
+| `Jmp` (28) | | → | | | Jumps |
+| `JCmp` (29) | rA | → | rC | 0 `>`, 2 `>=`, 3 `<`, 4 `<=`, 5 `<=>` | Jumps unless rC op rA |
+| `Jz` (30) | rA | → | | | Jumps if rA is false |
+| `SetOuter` (31) | result r or 0xFF | outer | value r | | outer = value |
+| `GetOuter` (32) | rA | outer | | | rA = outer |
+| `NewObj` (33) | rA | size, or base class r (−1: none) | attributes r or 0xFF (class) | 0 table, 1 array, 2 class | rA = a new one |
+| `AppendArray` (34) | array r | value: r, lit, integer or bool | 0 r, 1 lit, 2 integer, 4 bool | | Appends |
+| `CompArith` (35) | rA | object r << 16 \| value r | key r | operator (`'+'` …) | object[key] op= value |
+| `Inc` (36), `PInc` (38) | rA | object r | key r | amount | ++object[key] (`PInc`: postfix) |
+| `IncL` (37), `PIncL` (39) | rA (`PIncL`) | rB | | amount | ++rB (`PIncL`: postfix into rA) |
+| `Cmp` (40) | rA | rB | rC | as `JCmp` | rA = rC op rB |
+| `Exists` (41) | rA | object r | key r | | rA = key in object |
+| `InstanceOf` (42) | rA | class r | object r | | rA = object instanceof class |
+| `And` (43), `Or` (44) | rA | → | rC | | When rC is false (`Or`: true), rA = rC and it jumps |
+| `Neg` `Not` `BwNot` (45–47) | rA | rB | | | rA = −rB, !rB, ~rB |
+| `Closure` (48) | rA | nested function | environment r or 0xFF | | rA = a closure of it |
+| `Yield` (49) | 0xFF: no value | value r | registers kept | | Yields (generators only) |
+| `Resume` (50) | rA | generator r | | | rA = resume generator |
+| `Foreach` (51) | container r | → (the loop's end) | first of 3 r (key, value, iterator) | | Next element, or jumps |
+| `PostForeach` (52) | container r | → | | | After a generator's step |
+| `Clone` (53), `TypeOf` (54) | rA | rB | | | rA = clone rB, typeof rB |
+| `PushTrap` (55) | exception r | → (the catch) | | | Starts a `try` |
+| `PopTrap` (56) | count | | | | Ends `try`s |
+| `Throw` (57) | value r | | | | Throws |
+| `NewSlotA` (58) | 1 attributes, 2 static | class r | key r (attributes r − 1) | value r | Adds a class member |
+| `GetBase` (59) | rA | | | | rA = the function's base class |
+| `Close` (60) | | first r | | | Closes outer values from that register |
