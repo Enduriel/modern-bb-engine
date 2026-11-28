@@ -13,6 +13,7 @@ mod consts;
 mod deep;
 mod dynamic;
 mod lazy;
+mod plain_data;
 mod table;
 mod text;
 mod value;

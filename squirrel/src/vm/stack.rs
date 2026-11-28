@@ -28,6 +28,19 @@ impl SQVM {
 		unsafe { squirrel_sys::sq_gettop(self.as_ptr()) }
 	}
 
+	/// Make room for `n` more values above the top. A native's frame is only sure of a few
+	/// (`MIN_STACK_OVERHEAD`, 15), and a push past the stack's end isn't checked, so code
+	/// that pushes more (e.g. one value a level of nesting) reserves first. Fails only
+	/// inside a metamethod call, where the VM won't move its stack.
+	pub(crate) fn reserve_stack(&self, n: i64) -> Result<(), String> {
+		if unsafe { squirrel_sys::sq_reservestack(self.as_ptr(), n) } == SQ_OK {
+			Ok(())
+		} else {
+			unsafe { squirrel_sys::sq_reseterror(self.as_ptr()) };
+			Err("the VM can't make room on its stack here (inside a metamethod)".to_string())
+		}
+	}
+
 	pub(crate) fn get_type(&self, idx: i64) -> SqObjectType {
 		// Never panic: this runs inside the `extern "C"` trampoline (via `Number`,
 		// `This`, `SqRef`, …) where unwinding across the C frame is UB. A valid
