@@ -139,7 +139,11 @@ impl UiHost {
 						.push_back(Event::RendererGone(why));
 					return Err(error);
 				}
-				other => self.deferred.borrow_mut().push_back(other),
+				other => {
+					if let Some(other) = self.take_late_result(other) {
+						self.deferred.borrow_mut().push_back(other);
+					}
+				}
 			}
 		}
 	}

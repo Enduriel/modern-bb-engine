@@ -31,8 +31,9 @@
 //! to do stays parked across the game's frames ([`page_rest`]).
 //!
 //! A page that doesn't answer in time makes the call fail (and the game carry on)
-//! instead of hanging. Every process runs the same binary: call [`run_subprocess`]
-//! first thing in `main`.
+//! instead of hanging; its late answer puts it back where it waited ([`late_results`]).
+//! A page whose process ended fails every call at once ([`page_gone`]). Every process
+//! runs the same binary: call [`run_subprocess`] first thing in `main`.
 
 mod app;
 mod bridge_client;
@@ -52,6 +53,7 @@ mod frame;
 pub mod goldens;
 mod input;
 mod ipc;
+mod late_results;
 mod live_input;
 mod local_network;
 #[cfg(target_os = "macos")]
@@ -335,6 +337,9 @@ pub struct UiHost {
 	notes: RefCell<Vec<String>>,
 	/// Why the page's renderer process ended, once it has ([`page_gone`]).
 	gone: RefCell<Option<String>>,
+	/// The calls into the waiting page that timed out, their results still to come,
+	/// oldest first ([`late_results`]).
+	overdue: RefCell<Vec<late_results::Late>>,
 	next_request: Cell<i32>,
 	/// Where the mouse was last sent, if anywhere.
 	pointer: Cell<Option<(i32, i32)>>,
@@ -460,6 +465,7 @@ impl UiHost {
 			late_park_noted: Cell::new(false),
 			notes: RefCell::new(Vec::new()),
 			gone: RefCell::new(None),
+			overdue: RefCell::new(Vec::new()),
 			next_request: Cell::new(1),
 			pointer: Cell::new(None),
 			held: Cell::new(0),
@@ -574,13 +580,14 @@ impl UiHost {
 	}
 
 	/// `event` as the host takes it in, wherever it looks or waits for one: what it means
-	/// for the host itself is seen to (the page's process ended, the park on its way
-	/// answered), and what is left of it, if anything, is the caller's.
+	/// for the host itself is seen to (the page's process ended, a call that timed out
+	/// answered late, the park on its way answered), and what is left of it, if
+	/// anything, is the caller's.
 	fn taken(&self, event: Event) -> Option<Event> {
 		if let Event::RendererGone(why) = &event {
 			self.page_went(why);
 		}
-		self.take_park_answer(event)
+		self.take_park_answer(self.take_late_result(event)?)
 	}
 
 	/// Send `name(args)` to the page's main frame.
@@ -617,9 +624,7 @@ impl UiHost {
 		};
 		// Nested calls into the page may have swapped the request the page now waits
 		// on; answer whichever it is.
-		if let Some(responder) = self.pending.take() {
-			responder.respond(reply.to_json().to_text());
-		}
+		self.answer_wait(reply.to_json().to_text());
 	}
 
 	/// A warning about the page, to log.html and stderr.
@@ -648,9 +653,7 @@ impl UiHost {
 	fn unpark_with(&self, reply: &str) {
 		self.rest.ran();
 		if self.parked.replace(false) {
-			if let Some(responder) = self.pending.take() {
-				responder.respond(reply.into());
-			}
+			self.answer_wait(reply.into());
 		}
 	}
 
@@ -794,6 +797,12 @@ impl UiHost {
 	/// its result, serving the page's calls into the game meanwhile.
 	fn run_in_page(&self, kind: &str, text: &str, serve: &mut Serve) -> Result<String, String> {
 		self.page_there()?;
+		// A page still in a call that timed out takes this one once it has ended that.
+		self.await_late_results(serve)?;
+		// Calls that timed out before this one: a result while there are more is one of
+		// a call made, and given up on, while this one waited.
+		let late_before = self.late_results();
+		let sent = Instant::now();
 		// If the page waits (parked, or blocked in a call into the game), this is a
 		// nested call: it travels as that request's answer.
 		let nested = match self.pending.take() {
@@ -823,6 +832,10 @@ impl UiHost {
 			let Some(event) = deadline.checked_duration_since(Instant::now()).and_then(|left| recv(&self.events, left)) else {
 				let late = format!("the page did not answer within {:.3} s", waited.elapsed().as_secs_f64());
 				self.warn(&late);
+				if nested {
+					// The page is still in it, and ends it with its result.
+					self.note_late(sent);
+				}
 				return Err(late);
 			};
 			match event {
@@ -831,7 +844,7 @@ impl UiHost {
 					kind: RequestKind::Resume,
 					body,
 					responder,
-				} if nested => {
+				} if nested && self.late_results() == late_before => {
 					self.pending.replace(Some(responder));
 					// What the page has to do after the call (whether it may go on
 					// resting), a newline, then the call's result.
@@ -875,7 +888,11 @@ impl UiHost {
 						.push_back(Event::RendererGone(why));
 					return Err(error);
 				}
-				other => self.deferred.borrow_mut().push_back(other),
+				other => {
+					if let Some(other) = self.take_late_result(other) {
+						self.deferred.borrow_mut().push_back(other);
+					}
+				}
 			}
 		}
 	}

@@ -1,5 +1,7 @@
 //! What the page may do wrong, or the game to it, without the game going wrong: a timer
-//! cleared by another timer of the same frame's batch never runs. Last, the page's
+//! cleared by another timer of the same frame's batch never runs. A call into the page
+//! that takes longer than a call may fails alone: the calls after it run once the page
+//! has ended it, in order, and the page stays parked. Last, the page's
 //! renderer process is killed: the game's frames end with an error for the player, and
 //! nothing waits on the dead page. Skips if there is no Steam install.
 //!
@@ -45,6 +47,90 @@ fn cleared_timers_of_a_frames_batch_never_run(session: &UiSession) -> Result<(),
 	session.run_frames(0.3)?;
 	let ran = session.eval("window.__bbCleared.join(', ')")?;
 	ensure(ran.as_str() == Some("first, last"), format!("of a frame's timers, these ran: {}", ran.to_text()))
+}
+
+/// The bridge's lines in the session's log.
+fn bridge_lines(session: &UiSession) -> Vec<String> {
+	session.log().into_iter().filter(|l| l.level == "bridge").map(|l| l.text).collect()
+}
+
+/// A script's call into the page that takes longer than a call may (5 s: a slow machine
+/// building a large screen, a swap stall) fails, and the script goes on. Its next calls
+/// wait only until the page has ended the slow one, then run, in order, in the same
+/// script run; the page is still parked for the scripts, and its late answer is noted.
+/// (They each waited the 5 s out, with the page done but held in its answer, and ran
+/// after the frame, late.)
+fn a_call_the_page_answers_late_fails_alone(session: &UiSession) -> Result<(), String> {
+	session.eval(
+		"Screens.MainMenuScreen.__bbSlow = function (ms) { var until = Date.now() + ms; while (Date.now() < until) {} };
+		window.__bbQuick = [];
+		Screens.MainMenuScreen.__bbQuick = function (n) { window.__bbQuick.push(n); };
+		0",
+	)?;
+	let before = bridge_lines(session).len();
+	let start = Instant::now();
+	session.engine().run_script(
+		r#"
+		local screen = ::RootState.get("MainMenuState").m.MainMenuScreen.m.JSHandle;
+		screen.asyncCall("__bbSlow", 5700);
+		screen.asyncCall("__bbQuick", 1);
+		screen.asyncCall("__bbQuick", 2);
+		screen.asyncCall("__bbQuick", 3);
+		"#,
+		"calls after a slow one",
+	)?;
+	let took = start.elapsed();
+	ensure(session.host().is_parked(), "the page isn't parked after the script's calls")?;
+	let ran = session.eval("window.__bbQuick.join(',')")?;
+	ensure(ran.as_str() == Some("1,2,3"), format!("after the slow call, these ran in the script's run: {}", ran.to_text()))?;
+	ensure(
+		took > Duration::from_millis(5600) && took < Duration::from_secs(8),
+		format!("a 5.7 s call and three quick ones took the script {took:?}"),
+	)?;
+	// The page goes on as ever: its turn, then the scripts' next calls.
+	session.run_frames(0.2)?;
+	session.engine().run_script(r#"::RootState.get("MainMenuState").m.MainMenuScreen.m.JSHandle.asyncCall("__bbQuick", 4);"#, "a call a frame later")?;
+	let ran = session.eval("window.__bbQuick.join(',')")?;
+	ensure(ran.as_str() == Some("1,2,3,4"), format!("a frame later these had run: {}", ran.to_text()))?;
+	let lines = bridge_lines(session)[before..].to_vec();
+	ensure(
+		lines.len() == 2 && lines[0].contains("__bbSlow failed in the page: the page did not answer within 5") && lines[1].contains("the page answered a call"),
+		format!("the bridge logged: {lines:?}"),
+	)
+}
+
+/// The same inside one of the page's own calls into the scripts: a `callSQ` whose
+/// script method calls back into the page, too slowly. The script goes on and returns;
+/// its value reaches the page's callback once the page has ended the slow call (it was
+/// lost: the page got an empty answer), and the page goes on from there.
+fn a_late_answer_inside_a_page_call_keeps_that_calls_reply(session: &UiSession) -> Result<(), String> {
+	session.engine().run_script(
+		r#"
+		local screen = ::RootState.get("MainMenuState").m.MainMenuScreen;
+		screen.__bbSlowBack <- function () {
+			this.m.JSHandle.asyncCall("__bbSlow", 5700);
+			return 7;
+		};
+		"#,
+		"a script method that calls back",
+	)?;
+	session.eval(
+		"window.__bbBack = 'no answer';
+		setTimeout(function () {
+			SQ.call(Screens.MainMenuScreen.mSQHandle, '__bbSlowBack', null, function (value) { window.__bbBack = value; });
+		}, 0);
+		0",
+	)?;
+	let deadline = Instant::now() + Duration::from_secs(12);
+	while session.eval("window.__bbBack")?.as_str() == Some("no answer") {
+		ensure(Instant::now() < deadline, "the page's callSQ never got the script's value")?;
+		session.run_frames(0.1)?;
+	}
+	let back = session.eval("window.__bbBack")?;
+	ensure(back.as_i64() == Some(7), format!("the page's callSQ got {}", back.to_text()))?;
+	session.engine().run_script(r#"::RootState.get("MainMenuState").m.MainMenuScreen.m.JSHandle.asyncCall("__bbQuick", 5);"#, "a call afterwards")?;
+	let ran = session.eval("window.__bbQuick.join(',')")?;
+	ensure(ran.as_str() == Some("1,2,3,4,5"), format!("afterwards these had run: {}", ran.to_text()))
 }
 
 /// The page's renderer process: the child of this one that Chromium started as one.
@@ -120,6 +206,8 @@ fn check(data_dir: &Path) -> Result<(), String> {
 		session.run_frames(0.1)?;
 	}
 	cleared_timers_of_a_frames_batch_never_run(&session)?;
+	a_call_the_page_answers_late_fails_alone(&session)?;
+	a_late_answer_inside_a_page_call_keeps_that_calls_reply(&session)?;
 	// Last: it leaves no page.
 	a_dead_renderer_ends_the_game_and_holds_nothing_up(&session)?;
 	Ok(())

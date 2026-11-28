@@ -32,6 +32,7 @@ impl UiHost {
 	pub(super) fn page_went(&self, why: &str) {
 		self.gone.borrow_mut().get_or_insert_with(|| why.to_string());
 		drop(self.pending.take());
+		self.forget_late_results();
 		self.parked.set(false);
 		self.park_sent.set(None);
 	}
