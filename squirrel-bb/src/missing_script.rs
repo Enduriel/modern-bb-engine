@@ -2,6 +2,10 @@
 //! (probed 2026-10-14): they log the failure as errors and give `null` instead of
 //! throwing, so the script goes on (and fails later, where it uses the `null`).
 //!
+//! `include` doesn't throw either. The probe ran with Modern Hooks, whose `inherit`
+//! calls `::include` on the parent before the engine's `inherit`, and got `null` from
+//! it. The line it logs is taken to be the loader's own (not probed on its own).
+//!
 //! The original's log names the file it looked for by the path cut at its first `.`
 //! (`scripts/skills/backgrounds/background.nope` looks for
 //! `scripts/skills/backgrounds/background.(nut/cnut)`); `inherit` logs that twice.
@@ -21,6 +25,17 @@ fn file_not_found(path: &str) -> String {
 fn log_errors(_vm: &SQVM, lines: &[String]) {
 	for line in lines {
 		html_log::engine(Class::Error, "Script", line);
+	}
+}
+
+/// A script's `include(path)`: a missing script is logged and the script goes on.
+pub(crate) fn include_or_skip(vm: &SQVM, result: Result<(), ScriptError>) -> Result<(), ScriptError> {
+	match result {
+		Err(ScriptError::NotFound(missing)) => {
+			log_errors(vm, &[file_not_found(&missing)]);
+			Ok(())
+		}
+		other => other,
 	}
 }
 

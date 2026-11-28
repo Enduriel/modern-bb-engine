@@ -184,7 +184,7 @@ impl<S: ScriptSource + 'static> ModuleSystem<S> {
 		{
 			let state = self.state.clone();
 			vm.register("include", move |vm: &SQVM, path: &str| {
-				include(vm, &state, path)
+				crate::missing_script::include_or_skip(vm, include(vm, &state, path))
 			});
 		}
 		{

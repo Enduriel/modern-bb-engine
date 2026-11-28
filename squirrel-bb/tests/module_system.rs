@@ -461,6 +461,23 @@ fn missing_script_is_reported() {
 	);
 }
 
+#[test]
+fn a_script_including_a_missing_script_goes_on() {
+	// The original's `include` doesn't throw for a file that isn't there (Modern Hooks'
+	// `inherit` includes the parent first, and gives null for a missing one there).
+	let (vm, _m) = vm_with(&[("scripts/a", "::include(\"scripts/does/not/exist\"); ::after_missing <- true;")]);
+	vm.run_script(
+		r#"
+		assert(::include("scripts/does/not/exist") == null);
+		::include("scripts/a");
+		assert(::after_missing);
+		assert(::inherit("scripts/does/not/exist", {}) == null);
+		"#,
+		"missing",
+	)
+	.expect("include of a missing script gives null");
+}
+
 // A three-level chain mirroring entity → actor → player, for the layout facts probed
 // in the ORIGINAL engine (2026-10-13).
 const L_ENTITY: &str = r#"
