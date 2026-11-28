@@ -151,7 +151,8 @@ pub(crate) unsafe extern "C" fn runtime_error_trampoline(ptr: squirrel_sys::HSQU
 	let context = unsafe { &*(context as *const VmContext) };
 	let Some(handler) = context.runtime_error() else { return 0 };
 	let error = if top >= 3 { value_at(&vm, 2) } else { ErrorValue::Null };
-	handler(&RuntimeError { error, frames: frames(&vm) });
+	// A handler that panics has nowhere to report it: the panic hook has printed it.
+	let _ = crate::function::catching(|| handler(&RuntimeError { error, frames: frames(&vm) }));
 	0
 }
 

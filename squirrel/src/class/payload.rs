@@ -52,7 +52,7 @@ pub(crate) unsafe extern "C" fn instance_release_hook<T>(
 	_size: squirrel_sys::SQInteger,
 ) -> squirrel_sys::SQInteger {
 	if !ptr.is_null() {
-		drop(unsafe { Box::from_raw(ptr as *mut NativePayload<T>) });
+		crate::function::uncaught(|| drop(unsafe { Box::from_raw(ptr as *mut NativePayload<T>) }));
 	}
 	0
 }

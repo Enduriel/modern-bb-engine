@@ -126,6 +126,10 @@ pub fn show_panics(logs: Option<std::path::PathBuf>) {
 			return;
 		}
 		default(info);
+		// A panic in a native function is a script error, not a crash (the game goes on).
+		if squirrel::in_native_call() {
+			return;
+		}
 		// Taken, not borrowed: it runs once, for the first panic that gets this far, and
 		// nothing is locked while it runs.
 		let before = BEFORE_CRASH_BOX.lock().unwrap_or_else(|e| e.into_inner()).take();

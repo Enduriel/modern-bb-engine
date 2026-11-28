@@ -322,9 +322,10 @@ pub(crate) unsafe extern "C" fn get_direct<T: 'static>(
 	let Some(payload) = (unsafe { direct_payload::<T>(typetag, up) }) else { return 0 };
 	let vm = unsafe { SQVM::from_raw(vm) };
 	let prop = unsafe { &*(ud as *const Property<T>) };
-	match (prop.get)(unsafe { &(*payload).value }, &vm) {
-		Ok(()) => 1, // pushed exactly one value
-		Err(_) => 0,
+	// A getter that panics declines: the call then runs it again and raises its error.
+	match crate::function::catching(|| (prop.get)(unsafe { &(*payload).value }, &vm)) {
+		Ok(Ok(())) => 1, // pushed exactly one value
+		Ok(Err(_)) | Err(_) => 0,
 	}
 }
 
@@ -340,9 +341,10 @@ pub(crate) unsafe extern "C" fn set_direct<T: 'static>(
 	let vm = unsafe { SQVM::from_raw(vm) };
 	let prop = unsafe { &*(ud as *const Property<T>) };
 	// A scalar setter fails only reading the value, before it writes anything.
-	match (prop.set)(unsafe { &mut (*payload).value }, &vm, -1) {
-		Ok(()) => 1,
-		Err(_) => 0,
+	// One that panics declines too, for the call to raise the error.
+	match crate::function::catching(|| (prop.set)(unsafe { &mut (*payload).value }, &vm, -1)) {
+		Ok(Ok(())) => 1,
+		Ok(Err(_)) | Err(_) => 0,
 	}
 }
 

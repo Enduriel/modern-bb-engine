@@ -36,10 +36,17 @@ impl Logs {
 		eprintln!("log: {}", files.html.display());
 		// What the engine's libraries warn of (wgpu's backends' system errors among it).
 		crate::log_records::forward();
-		// A panic ends the game: the original's critical line, then the usual report.
+		// A panic ends the game: the original's critical line, then the usual report. One
+		// in a native function doesn't: it is raised in the script that called it, which
+		// may catch it, so the log isn't sure to get that error. It gets the panic as an
+		// error line here instead, with where it came from.
 		let report = std::panic::take_hook();
 		std::panic::set_hook(Box::new(move |info| {
-			html_log::critical(&info.to_string());
+			if squirrel::in_native_call() {
+				html_log::from_panic_hook(Class::Error, "Core", &native_panic(info));
+			} else {
+				html_log::critical(&info.to_string());
+			}
 			report(info);
 		}));
 		Ok(Logs { files })
@@ -66,6 +73,17 @@ impl Logs {
 		}
 		html_log::close();
 	}
+}
+
+/// The log's line for a panic in a native function: the game goes on.
+fn native_panic(info: &std::panic::PanicHookInfo) -> String {
+	let payload = info.payload();
+	let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+	let place = info.location().map(|l| format!(" at {l}")).unwrap_or_default();
+	format!(
+		"A native function panicked{place}: {} (raised as an error in the script that called it)",
+		message.unwrap_or("a panic without a message")
+	)
 }
 
 impl Drop for Logs {

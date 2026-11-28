@@ -114,15 +114,20 @@ fn capitalized(class: Class) -> &'static str {
 }
 
 /// Write the original's line for a fatal error, as the game ends. Safe from a panic
-/// hook: if the panic came while the log was being written, the line is left out.
+/// hook (see [`from_panic_hook`]).
 pub fn critical(message: &str) {
-	let text = format!("A critical error occured: {message}");
+	from_panic_hook(Class::Critical, "", &format!("A critical error occured: {message}"));
+}
+
+/// Write a row from a panic hook: if the panic came while the log was being written
+/// (the lock held on this thread), the row is left out rather than waited for.
+pub fn from_panic_hook(class: Class, tag: &str, text: &str) {
 	let mut log = match LOG.try_lock() {
 		Ok(log) => log,
 		Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
 		Err(std::sync::TryLockError::WouldBlock) => return,
 	};
 	if let Some(log) = log.as_mut() {
-		let _ = log.write(&format::row(Class::Critical, &now(), "", text.as_bytes()));
+		let _ = log.write(&format::row(class, &now(), tag, text.as_bytes()));
 	}
 }

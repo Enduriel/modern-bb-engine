@@ -144,8 +144,12 @@ pub(super) fn install_application() -> Result<(), String> {
 /// Run the CEF work that is due (its UI thread's tasks and callbacks), here on the main
 /// thread. Callbacks only pass events to the game, so calling this with no lock held is
 /// safe at any point the game waits or polls.
+///
+/// The game often waits in a native function (a call into the page), where a panic is
+/// caught and raised in the script. Not one in CEF's callbacks: it can't unwind out of
+/// CEF and ends the process, so the panic hook must see it as the crash it is.
 pub(super) fn pump() {
 	// What CEF asked for is done now; it asks again for what's left.
 	super::pump_schedule::SCHEDULE.clear();
-	cef::do_message_loop_work();
+	squirrel::outside_native_call(cef::do_message_loop_work);
 }

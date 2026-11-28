@@ -14,6 +14,7 @@ mod vm;
 pub use class::{ClassBuilder, Native, NewInstance, SqClass};
 pub(crate) use consts::{SQ_ERROR, SQ_OK};
 pub(crate) use function::CallArgs;
+pub use function::{in_native_call, outside_native_call};
 pub use function::{
 	DynNumber, ForwardArgs, Forwarded, FromArg, MemberKey, Number, Optional, Retained, SqStrongRef, StackArg, StackArgs, This, Truncating,
 	Variadic,

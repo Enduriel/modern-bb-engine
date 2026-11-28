@@ -11,11 +11,13 @@
 //!
 //! The trampoline below is the single `extern "C"` entry point Squirrel calls;
 //! it recovers the boxed [`SqFunction`] from the closure's free variable and
-//! dispatches to it.
+//! dispatches to it. A panic in the function ends there, as a Squirrel error raised in
+//! the calling script ([`guard`]).
 
 mod arg;
 mod forward;
 mod from_arg;
+mod guard;
 mod into_fn;
 mod number;
 mod optional;
@@ -25,10 +27,13 @@ mod this;
 mod variadic;
 
 #[cfg(test)]
+mod panic_tests;
+#[cfg(test)]
 mod tests;
 
 pub use forward::{ForwardArgs, Forwarded, MemberKey, StackArg, StackArgs};
 pub use from_arg::FromArg;
+pub use guard::{in_native_call, outside_native_call};
 pub use number::{DynNumber, Number, Truncating};
 pub use optional::Optional;
 pub use strong_ref::{Retained, SqStrongRef};
@@ -36,6 +41,7 @@ pub use this::This;
 pub use variadic::Variadic;
 
 pub(crate) use arg::{SqArg, param_count};
+pub(crate) use guard::{catching, uncaught};
 pub(crate) use into_fn::IntoSqFunction;
 pub(crate) use ret::IntoSqReturn;
 pub(crate) use strong_ref::read_last_error;
@@ -107,10 +113,16 @@ unsafe extern "C" fn trampoline(vm: squirrel_sys::HSQUIRRELVM) -> squirrel_sys::
 	if crate::vm::interrupt_requested(vm.as_ptr()) {
 		return vm.throw_error(crate::INTERRUPTED);
 	}
-	let Some(depth) = crate::profile::native_enter(|| func.label()) else { return func.invoke(&vm) };
-	let result = func.invoke(&vm);
-	crate::profile::native_exit(depth);
-	result
+	let depth = crate::profile::native_enter(|| func.label());
+	// A panic in the native stops here (see `guard`): it is this call's error.
+	let result = catching(|| func.invoke(&vm));
+	if let Some(depth) = depth {
+		crate::profile::native_exit(depth);
+	}
+	match result {
+		Ok(result) => result,
+		Err(panic) => vm.throw_error(&format!("native function panicked: {panic} (in {})", func.label())),
+	}
 }
 
 impl SQVM {

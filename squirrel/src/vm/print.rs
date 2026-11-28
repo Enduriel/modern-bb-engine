@@ -11,6 +11,8 @@
 use std::ffi::{CStr, VaList, c_char, c_int};
 use std::io::Write;
 
+use crate::function::uncaught;
+
 unsafe extern "C" {
 	// `scvprintf` maps to this in non-Unicode builds.
 	unsafe fn vsnprintf(
@@ -140,7 +142,7 @@ pub(crate) unsafe extern "C" fn print_trampoline(
 	args: ...
 ) {
 	match unsafe { context(vm) }.and_then(|c| c.print.as_ref()) {
-		Some(handler) => unsafe { with_formatted(format, args, |text| handler(text)) },
+		Some(handler) => unsafe { with_formatted(format, args, |text| uncaught(|| handler(text))) },
 		// Through Rust's stdout, not C's `stdout` (glibc exports that `FILE *` but
 		// macOS names it `__stdoutp`), which also keeps the order with Rust's prints.
 		None => unsafe { with_formatted_bytes(format, args, |bytes| write_raw(&mut std::io::stdout().lock(), bytes)) },
@@ -153,7 +155,7 @@ pub(crate) unsafe extern "C" fn error_trampoline(
 	args: ...
 ) {
 	match unsafe { context(vm) }.and_then(|c| c.error.as_ref()) {
-		Some(handler) => unsafe { with_formatted(format, args, |text| handler(text)) },
+		Some(handler) => unsafe { with_formatted(format, args, |text| uncaught(|| handler(text))) },
 		None => unsafe { with_formatted_bytes(format, args, |bytes| write_raw(&mut std::io::stderr().lock(), bytes)) },
 	}
 }
@@ -165,6 +167,15 @@ pub(crate) unsafe extern "C" fn compile_error_trampoline(
 	line: i64,
 	column: i64,
 ) {
+	uncaught(|| unsafe { compile_error(vm, description, source, line, column) });
+}
+
+/// [`compile_error_trampoline`]'s work.
+///
+/// # Safety
+/// As the VM's compile-error callback: `vm` is live, `description` and `source` are
+/// NUL-terminated strings.
+unsafe fn compile_error(vm: squirrel_sys::HSQUIRRELVM, description: *const c_char, source: *const c_char, line: i64, column: i64) {
 	let message = unsafe { CStr::from_ptr(description) }
 		.to_str()
 		.unwrap_or("invalid UTF-8 in error")

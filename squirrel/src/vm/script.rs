@@ -10,7 +10,7 @@ use crate::{SQ_OK, SqStrongRef};
 
 /// Drops the `T` stored in a userdata block when Squirrel frees it.
 unsafe extern "C" fn release_hook<T>(ptr: SQUserPointer, _size: i64) -> i64 {
-	unsafe { std::ptr::drop_in_place(ptr as *mut T) };
+	crate::function::uncaught(|| unsafe { std::ptr::drop_in_place(ptr as *mut T) });
 	0
 }
 

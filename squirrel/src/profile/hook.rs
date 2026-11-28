@@ -56,7 +56,8 @@ unsafe extern "C" fn debug_hook(
 	line: squirrel_sys::SQInteger,
 	name: *const c_char,
 ) {
-	match kind as u8 {
+	// The recorder's Rust code catches no panic (see `function::guard`).
+	crate::function::uncaught(|| match kind as u8 {
 		b'c' => {
 			let key = Key { a: source as usize, b: name as usize, line };
 			event(|r, now| {
@@ -72,7 +73,7 @@ unsafe extern "C" fn debug_hook(
 			event(|r, now| r.script_return(now, (source as usize, name as usize)));
 		}
 		_ => {}
-	}
+	});
 }
 
 /// A native function labelled `label()` is called (each label a function's own string,
