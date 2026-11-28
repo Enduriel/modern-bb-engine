@@ -3,7 +3,7 @@
 //! conversions between instructions and the tables scripts see.
 //!
 //! An instruction as a table: `{ op, a, b, c, d, target }`, `op` a
-//! `ModernEngine.Op` value (or its name), `a`..`d` the four operands, `target` the
+//! `ModernEngine.Transpiler.Op` value (or its name), `a`..`d` the four operands, `target` the
 //! index of the instruction a jump goes to. A register operand may be given as the
 //! name of a parameter or local alive where the instruction goes (`"this"`,
 //! `"_targetTile"`). Read back, a table also has `line`, and `literal` when the
@@ -184,7 +184,7 @@ impl Edit {
 			Some(SqRef::Integer(v)) => u8::try_from(v).ok().and_then(Op::from_u8).ok_or_else(|| format!("no opcode {v}"))?,
 			Some(SqRef::String(name)) => Op::from_name(&name).ok_or_else(|| format!("no opcode \"{name}\""))?,
 			None | Some(SqRef::Null) => base.map(|b| b.op).ok_or("an instruction needs an op")?,
-			Some(other) => return Err(format!("op is an integer (ModernEngine.Op) or a name, not {other:?}")),
+			Some(other) => return Err(format!("op is an integer (ModernEngine.Transpiler.Op) or a name, not {other:?}")),
 		};
 		let mut instr = Instr::new(op, 0, 0, 0, 0);
 		let mut names: Vec<(usize, String)> = Vec::new();

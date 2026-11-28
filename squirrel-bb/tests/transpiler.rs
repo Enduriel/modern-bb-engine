@@ -1,5 +1,6 @@
-//! Transpiler hooks (`ModernEngine.Transpiler`, ROADMAP X17): a mod rewrites a
-//! function's code before its script loads.
+//! Transpiler hooks (`mod.transpile`, ROADMAP X17): a mod rewrites a function's code
+//! before its script loads. The tests stand in for Modern Hooks with the part of it the
+//! engine uses: `::Hooks.SQClass.Mod`, made by a config script as Modern Hooks' is.
 
 use std::collections::HashMap;
 
@@ -18,6 +19,30 @@ impl ScriptSource for Scripts {
 	}
 }
 
+/// Modern Hooks' mod class and `register`, as far as the engine uses them.
+const HOOKS: &str = r#"
+	::Hooks <- { SQClass = {} };
+	::Hooks.SQClass.Mod <- class {
+		ID = null;
+		constructor( _id ) { this.ID = _id; }
+		function getID() { return this.ID; }
+	};
+	::Hooks.register <- @( _id, _version, _name ) ::Hooks.SQClass.Mod(_id);
+	// A mod object made before the engine adds `transpile` (Modern Hooks registers
+	// vanilla and the DLCs first): it gets the method too.
+	::Hooks.early <- ::Hooks.register("vanilla", "1.0.0", "Vanilla");
+"#;
+
+/// The engine with `scripts`, after Modern Hooks' config script ran.
+fn engine_with(scripts: HashMap<&'static str, &'static str>) -> Engine<Scripts> {
+	let mut scripts = scripts;
+	scripts.insert("scripts/config/modern_hooks", HOOKS);
+	let mut engine = Engine::new(Scripts(scripts));
+	engine.vm_mut().set_print_handler(|_| {});
+	engine.include("scripts/config/modern_hooks").expect("Modern Hooks' config");
+	engine
+}
+
 const SKILL: &str = r#"
 	::skill <- {
 		Chance = 0.25,
@@ -31,12 +56,7 @@ const SKILL: &str = r#"
 "#;
 
 fn engine() -> Engine<Scripts> {
-	let mut engine = Engine::new(Scripts(HashMap::from([
-		("scripts/skills/slash", SKILL),
-		("scripts/consts", "const ANSWER = 42; ::x <- ANSWER;"),
-	])));
-	engine.vm_mut().set_print_handler(|_| {});
-	engine
+	engine_with(HashMap::from([("scripts/skills/slash", SKILL), ("scripts/consts", "const ANSWER = 42; ::x <- ANSWER;")]))
 }
 
 fn float(engine: &Engine<Scripts>, code: &str) -> f64 {
@@ -55,10 +75,10 @@ fn a_literal_change_applies_when_the_script_loads() {
 	engine
 		.run_script(
 			r#"
-			::ModernEngine.Transpiler.add("mod_a", "scripts/skills/slash", "getChance", function( _code ) {
+			::Hooks.register("mod_a", "1.0.0", "mod_a").transpile("scripts/skills/slash", "getChance", function( _code ) {
 				_code.setLiteral(_code.findLiteral(0.25), 0.5);
 			});
-			::ModernEngine.Transpiler.add("mod_b", "scripts/skills/slash", "getName", function( _code ) {
+			::Hooks.register("mod_b", "1.0.0", "mod_b").transpile("scripts/skills/slash", "getName", function( _code ) {
 				_code.setLiteral(_code.findLiteral("Slash"), "Chop");
 			});
 			"#,
@@ -79,11 +99,11 @@ fn transpilers_chain_in_registration_order() {
 	engine
 		.run_script(
 			r#"
-			::ModernEngine.Transpiler.add("mod_a", "scripts/skills/slash", "twice.#0", function( _code ) {
+			::Hooks.register("mod_a", "1.0.0", "mod_a").transpile("scripts/skills/slash", "twice.#0", function( _code ) {
 				::seenByA <- _code.getLiteral(_code.findLiteral(0.25));
 				_code.setLiteral(_code.findLiteral(0.25), 1.0);
 			});
-			::ModernEngine.Transpiler.add("mod_b", "scripts/skills/slash", "twice.#0", function( _code ) {
+			::Hooks.register("mod_b", "1.0.0", "mod_b").transpile("scripts/skills/slash", "twice.#0", function( _code ) {
 				_code.setLiteral(_code.findLiteral(1.0), 2.0);
 			});
 			"#,
@@ -100,14 +120,14 @@ fn a_failing_transpiler_is_reported_and_leaves_its_function_alone() {
 	engine
 		.run_script(
 			r#"
-			::ModernEngine.Transpiler.add("mod_bad", "scripts/skills/slash", "getChance", function( _code ) {
+			::Hooks.register("mod_bad", "1.0.0", "mod_bad").transpile("scripts/skills/slash", "getChance", function( _code ) {
 				_code.setLiteral(_code.findLiteral(0.25), 9.0);
 				throw "oops";
 			});
-			::ModernEngine.Transpiler.add("mod_missing", "scripts/skills/slash", "getName", function( _code ) {
+			::Hooks.register("mod_missing", "1.0.0", "mod_missing").transpile("scripts/skills/slash", "getName", function( _code ) {
 				_code.findLiteral("Bash");
 			});
-			::ModernEngine.Transpiler.add("mod_good", "scripts/skills/slash", "getChance", function( _code ) {
+			::Hooks.register("mod_good", "1.0.0", "mod_good").transpile("scripts/skills/slash", "getChance", function( _code ) {
 				_code.setLiteral(_code.findLiteral(0.25), 0.75);
 			});
 			"#,
@@ -128,19 +148,23 @@ fn add_throws_for_a_loaded_script_a_missing_script_or_a_bad_path() {
 	let engine = engine();
 	engine.include("scripts/skills/slash").expect("loads");
 	let err = |code: &str| engine.run_script(code, "mod").expect_err(code);
-	let loaded = err(r#"::ModernEngine.Transpiler.add("m", "scripts/skills/slash", "getChance", @(c) null);"#);
+	let loaded = err(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChance", @(c) null);"#);
 	assert!(loaded.contains("has already loaded"), "{loaded}");
-	let missing = err(r#"::ModernEngine.Transpiler.add("m", "scripts/nope", "x", @(c) null);"#);
+	let missing = err(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/nope", "x", @(c) null);"#);
 	assert!(missing.contains("no script \"scripts/nope\""), "{missing}");
 	let engine2 = self::engine();
 	let bad = engine2
-		.run_script(r#"::ModernEngine.Transpiler.add("m", "scripts/skills/slash", "getChanse", @(c) null);"#, "mod")
+		.run_script(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChanse", @(c) null);"#, "mod")
 		.expect_err("a bad path");
 	assert!(bad.contains("no function \"getChanse\"") && bad.contains("getChance (line"), "{bad}");
 	let not_fn = engine2
-		.run_script(r#"::ModernEngine.Transpiler.add("m", "scripts/skills/slash", "getChance", 5);"#, "mod")
+		.run_script(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChance", 5);"#, "mod")
 		.expect_err("not a function");
-	assert!(not_fn.contains("parameter 4 has an invalid type"), "{not_fn}");
+	assert!(not_fn.contains("parameter 3 has an invalid type"), "{not_fn}");
+	let early = engine2
+		.run_script(r#"::Hooks.early.transpile("scripts/skills/slash", "getChance", @(c) null);"#, "mod")
+		.map(|_| "registered");
+	assert_eq!(early, Ok("registered"), "a mod object made before the method was added has it");
 }
 
 #[test]
@@ -166,7 +190,7 @@ fn list_functions_reads_the_script_without_running_it() {
 	assert_eq!(SqTable::root(engine.vm()).get::<String>("hasConst").as_deref(), Some("no"), "listing compiled it without keeping its constants");
 	// Listing doesn't count as loading: a transpiler can still be added.
 	engine
-		.run_script(r#"::ModernEngine.Transpiler.add("m", "scripts/skills/slash", "getChance", @(c) null);"#, "mod")
+		.run_script(r#"::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChance", @(c) null);"#, "mod")
 		.expect("not loaded yet");
 }
 
@@ -176,7 +200,7 @@ fn the_code_object_is_spent_once_its_transpiler_returns() {
 	engine
 		.run_script(
 			r#"
-			::ModernEngine.Transpiler.add("m", "scripts/skills/slash", "getChance", function( _code ) { ::kept <- _code; });
+			::Hooks.register("m", "1.0.0", "m").transpile("scripts/skills/slash", "getChance", function( _code ) { ::kept <- _code; });
 			"#,
 			"mod",
 		)
@@ -204,9 +228,7 @@ const COMBAT: &str = r#"
 "#;
 
 fn combat() -> Engine<Scripts> {
-	let mut engine = Engine::new(Scripts(HashMap::from([("scripts/combat", COMBAT)])));
-	engine.vm_mut().set_print_handler(|_| {});
-	engine
+	engine_with(HashMap::from([("scripts/combat", COMBAT)]))
 }
 
 fn run(engine: &Engine<Scripts>, mods: &str) {
@@ -218,8 +240,8 @@ fn run(engine: &Engine<Scripts>, mods: &str) {
 fn a_matcher_changes_one_use_of_a_literal() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
-			_code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(0.5);
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "onUse", function( _code ) {
+			_code.matcher().find(::ModernEngine.Transpiler.Op.Load, { literal = 0.25 }).setLiteral(0.5);
 		});
 	"#);
 	// 50 * 0.5 + 0.25: the bonus's 0.25 is the same literal, and stays.
@@ -232,14 +254,14 @@ fn a_matcher_changes_one_use_of_a_literal() {
 fn a_matcher_follows_its_instruction_when_code_is_inserted_before_it() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
-			local m = _code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 });
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Transpiler.Op.Load, { literal = 0.25 });
 			::before <- m.pos();
 			_code.insertBefore(0, [{ op = "LoadInt", a = "_targetTile", b = 7 }]);
 			::after <- m.pos();
 			m.setLiteral(0.5);
 			// The bonus's 0.25, not the first one again.
-			m.find(::ModernEngine.Op.Load, { literal = 0.25 }).setLiteral(1.0);
+			m.find(::ModernEngine.Transpiler.Op.Load, { literal = 0.25 }).setLiteral(1.0);
 		});
 	"#);
 	assert!(engine.modules().transpiler_errors().is_empty(), "{:#?}", engine.modules().transpiler_errors());
@@ -253,13 +275,13 @@ fn a_matcher_follows_its_instruction_when_code_is_inserted_before_it() {
 fn a_matcher_whose_instruction_was_removed_throws() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
-			local m = _code.matcher().find(::ModernEngine.Op.Load, { literal = 0.25 });
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Transpiler.Op.Load, { literal = 0.25 });
 			_code.remove(m.pos());
 			m.set({ op = "LoadInt", b = 1 });
 		});
-		::ModernEngine.Transpiler.add("n", "scripts/combat", "count", function( _code ) {
-			local m = _code.matcher().find(::ModernEngine.Op.Return, { a = 1 });
+		::Hooks.register("n", "1.0.0", "n").transpile("scripts/combat", "count", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Transpiler.Op.Return, { a = 1 });
 			_code.remove(m.pos());
 			m.get();
 		});
@@ -278,11 +300,11 @@ fn call_hook_calls_a_mods_function_with_locals_and_can_replace_a_value() {
 	let engine = combat();
 	run(&engine, r#"
 		::seen <- [];
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
-			local m = _code.matcher().find(::ModernEngine.Op.Call, { callee = "getHitchance" });
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "onUse", function( _code ) {
+			local m = _code.matcher().find(::ModernEngine.Transpiler.Op.Call, { callee = "getHitchance" });
 			m.insertBefore(_code.callHook(function( _self, _tile ) { ::seen.push(_tile); }, ["this", "_targetTile"]));
 			// Right after `chance` is worked out: chance = hook(chance), doubling it.
-			local mul = _code.find(::ModernEngine.Op.Mul);
+			local mul = _code.find(::ModernEngine.Transpiler.Op.Mul);
 			_code.insertAfter(mul, _code.callHook(@(_c) _c * 2, ["chance"], "chance"));
 		});
 	"#);
@@ -299,12 +321,12 @@ fn call_hook_calls_a_mods_function_with_locals_and_can_replace_a_value() {
 fn code_the_verifier_rejects_is_reported_and_not_loaded() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("mod_bad", "scripts/combat", "onUse", function( _code ) {
-			_code.insertBefore(0, [{ op = ::ModernEngine.Op.Load, a = 2, b = 999 }]);
+		::Hooks.register("mod_bad", "1.0.0", "mod_bad").transpile("scripts/combat", "onUse", function( _code ) {
+			_code.insertBefore(0, [{ op = ::ModernEngine.Transpiler.Op.Load, a = 2, b = 999 }]);
 		});
-		::ModernEngine.Transpiler.add("mod_jump", "scripts/combat", "count", function( _code ) {
+		::Hooks.register("mod_jump", "1.0.0", "mod_jump").transpile("scripts/combat", "count", function( _code ) {
 			// Inserted before the loop's exit, skipped by its jump: valid, unchanged result.
-			local ret = _code.find(::ModernEngine.Op.Return, { a = 1 });
+			local ret = _code.find(::ModernEngine.Transpiler.Op.Return, { a = 1 });
 			_code.insertBefore(ret, [{ op = "LoadInt", a = "total", b = 100 }]);
 		});
 	"#);
@@ -320,8 +342,8 @@ fn code_the_verifier_rejects_is_reported_and_not_loaded() {
 fn take_jumps_moves_the_jumps_onto_the_inserted_code() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "count", function( _code ) {
-			_code.matcher().find(::ModernEngine.Op.Return, { a = 1 }).insertBefore([{ op = "LoadInt", a = "total", b = 100 }], true);
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "count", function( _code ) {
+			_code.matcher().find(::ModernEngine.Transpiler.Op.Return, { a = 1 }).insertBefore([{ op = "LoadInt", a = "total", b = 100 }], true);
 		});
 	"#);
 	assert_eq!(float(&engine, "::combat.count(4).tofloat()"), 100.0);
@@ -331,8 +353,8 @@ fn take_jumps_moves_the_jumps_onto_the_inserted_code() {
 fn lookups_that_find_nothing_throw_naming_what_they_looked_for() {
 	let engine = combat();
 	run(&engine, r#"
-		::ModernEngine.Transpiler.add("m", "scripts/combat", "onUse", function( _code ) {
-			_code.matcher().find(::ModernEngine.Op.Call, { callee = "getHitChance" });
+		::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "onUse", function( _code ) {
+			_code.matcher().find(::ModernEngine.Transpiler.Op.Call, { callee = "getHitChance" });
 		});
 	"#);
 	let errors = engine.modules().transpiler_errors();
@@ -346,8 +368,8 @@ fn disassembly_and_opcodes_for_mod_authors() {
 		.run_script(
 			r#"
 			::text <- ::ModernEngine.Transpiler.disassemble("scripts/combat", "onUse");
-			::load <- ::ModernEngine.Op.Load;
-			::ModernEngine.Transpiler.add("m", "scripts/combat", "count", function( _code ) {
+			::load <- ::ModernEngine.Transpiler.Op.Load;
+			::Hooks.register("m", "1.0.0", "m").transpile("scripts/combat", "count", function( _code ) {
 				::fromCode <- _code.disassemble();
 				::first <- _code.get(0);
 				::params <- _code.getParams();
@@ -364,4 +386,39 @@ fn disassembly_and_opcodes_for_mod_authors() {
 	assert!(string(&engine, "::fromCode").contains("Return"));
 	assert_eq!(string(&engine, "::params.reduce(@(a, b) a + \",\" + b)"), "this,_n");
 	assert_eq!(float(&engine, "::first.line.tofloat()"), 11.0);
+}
+
+#[test]
+fn too_late_says_what_loaded_the_script_and_what_to_do() {
+	let engine = engine_with(HashMap::from([
+		("scripts/early", "::early <- 1;"),
+		("scripts/skills/slash", SKILL),
+		("scripts/!mods_preload/mod_a", "::include(\"scripts/skills/slash\");"),
+		("scripts/!mods_preload/~~modern_hooks", "::queued <- function() { ::include(\"scripts/late\"); };\n::queued();"),
+		("scripts/late", "::late <- 1;"),
+	]));
+	let err = |engine: &Engine<Scripts>, script: &str| {
+		engine
+			.run_script(&format!(r#"::Hooks.register("mod_b", "1.0.0", "B").transpile("{script}", "", @(c) null);"#), "mod")
+			.expect_err(script)
+	};
+	engine.include("scripts/early").unwrap();
+	let before = err(&engine, "scripts/early");
+	assert!(before.contains("mod_b: transpile(\"scripts/early\", \"\")") && before.contains("before any mod's code runs"), "{before}");
+	engine.include("scripts/!mods_preload/mod_a").unwrap();
+	let by_mod = err(&engine, "scripts/skills/slash");
+	assert!(by_mod.contains("(by scripts/!mods_preload/mod_a.nut:1)") && by_mod.contains("QueueBucket.First"), "{by_mod}");
+	engine.include("scripts/!mods_preload/~~modern_hooks").unwrap();
+	let queue = err(&engine, "scripts/late");
+	assert!(queue.contains("(by scripts/!mods_preload/~~modern_hooks.nut:1) during Modern Hooks' queue"), "{queue}");
+}
+
+#[test]
+fn without_modern_hooks_there_is_no_transpile() {
+	let mut engine = Engine::new(Scripts(HashMap::from([("scripts/skills/slash", SKILL)])));
+	engine.vm_mut().set_print_handler(|_| {});
+	engine.include("scripts/skills/slash").unwrap();
+	engine.run_script("::has <- (\"add\" in ::ModernEngine.Transpiler) ? \"yes\" : \"no\";", "check").unwrap();
+	assert_eq!(string(&engine, "::has"), "no", "registering is mod.transpile only");
+	assert_eq!(float(&engine, "::ModernEngine.Transpiler.Op.Load.tofloat()"), 1.0, "the utilities don't need Modern Hooks");
 }

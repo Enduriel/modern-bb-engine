@@ -34,6 +34,9 @@ pub(crate) struct Matcher {
 	found: Found,
 	/// Where the next `find` starts.
 	next: Next,
+	/// The `literal` of the last `find`'s filter: which literal `setLiteral` replaces
+	/// in an instruction that reads two (`DLoad`).
+	literal: Option<SqStrongRef>,
 	label: String,
 }
 
@@ -111,13 +114,13 @@ fn filter_of(vm: &SQVM, arg: Option<SqStrongRef>) -> Result<Option<Retained>, St
 	}
 }
 
-/// `op` as a script gives it: a `ModernEngine.Op` value, a name, or null for any.
+/// `op` as a script gives it: a `ModernEngine.Transpiler.Op` value, a name, or null for any.
 fn op_of(op: Option<SqRef>) -> Result<Option<Op>, String> {
 	match op {
 		None | Some(SqRef::Null) => Ok(None),
 		Some(SqRef::Integer(v)) => u8::try_from(v).ok().and_then(Op::from_u8).map(Some).ok_or_else(|| format!("no opcode {v}")),
 		Some(SqRef::String(name)) => Op::from_name(&name).map(Some).ok_or_else(|| format!("no opcode \"{name}\"")),
-		Some(other) => Err(format!("an opcode is a ModernEngine.Op value or a name, not {other:?}")),
+		Some(other) => Err(format!("an opcode is a ModernEngine.Transpiler.Op value or a name, not {other:?}")),
 	}
 }
 
@@ -187,9 +190,10 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 			let label = c.label();
 			with(&c.edit, &label, |e| {
 				let from = from.unwrap_or(0).max(0) as usize;
+				let place = if from == 0 { "from its start".to_string() } else { format!("from instruction {from}") };
 				find(vm, e, op, &filter, from)?
 					.map(|i| i as i64)
-					.ok_or_else(|| format!("no {} in {label} from instruction {from}", describe(op, &filter, vm)))
+					.ok_or_else(|| format!("no {} in {label} {place}", describe(op, &filter, vm)))
 			})
 		})
 		.method("findAll", |c: &mut CodeObject, vm: &SQVM, args: Variadic<Retained>| -> Result<SqStrongRef, String> {
@@ -313,7 +317,7 @@ pub(crate) fn build_classes(vm: &mut SQVM) -> Classes {
 			if c.edit.borrow().is_none() {
 				return Err(spent(&c.label()));
 			}
-			Ok(matcher.instantiate(vm, Matcher { edit: c.edit.clone(), found: Found::Nothing, next: Next::Start, label: c.label() }))
+			Ok(matcher.instantiate(vm, Matcher { edit: c.edit.clone(), found: Found::Nothing, next: Next::Start, literal: None, label: c.label() }))
 		})
 		.build(vm);
 	SqTable::root(vm).remove(NAME);
@@ -366,9 +370,11 @@ fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 			let label = m.label.clone();
 			let found = with(&m.edit, &label, |e| {
 				let from = m.from_in(e)?;
-				find(vm, e, op, &filter, from)?.ok_or_else(|| format!("no {} in {label} after instruction {}", describe(op, &filter, vm), from as i64 - 1))
+				let place = if from == 0 { "from its start".to_string() } else { format!("after instruction {}", from - 1) };
+				find(vm, e, op, &filter, from)?.ok_or_else(|| format!("no {} in {label} {place}", describe(op, &filter, vm)))
 			})?;
 			m.land_on(found)?;
+			m.literal = filter.as_ref().and_then(|f| f.0.get_member::<SqStrongRef>(vm, "literal"));
 			Ok(vm.this_ref())
 		})
 		.method("pos", |m: &mut Matcher| -> Result<i64, String> { m.at().map(|i| i as i64) })
@@ -389,10 +395,19 @@ fn build_matcher(vm: &mut SQVM) -> SqClass<Matcher> {
 		.method("setLiteral", |m: &mut Matcher, vm: &SQVM, value: Retained| -> Result<SqStrongRef, String> {
 			let i = m.at()?;
 			let label = m.label.clone();
+			let wanted = m.literal.clone();
 			with(&m.edit, &label, |e| {
 				let operands = e.literal_operands(i);
-				let [(w, _)] = operands[..] else {
-					return Err(format!("instruction {i} of {label} reads {} literals; setLiteral needs one", operands.len()));
+				// The one the find's `literal` matched, else the only one.
+				let picked: Vec<_> = match &wanted {
+					Some(want) => operands.iter().filter(|&&(_, lit)| e.literal_is(vm, lit, want)).collect(),
+					None => operands.iter().collect(),
+				};
+				let [&(w, _)] = picked[..] else {
+					return Err(format!(
+						"instruction {i} of {label} reads {} literals; find it with a `literal` filter to say which setLiteral replaces",
+						operands.len()
+					));
 				};
 				// A literal of its own: other instructions reading the old one keep it.
 				let new = e.add_literal(vm, &value.0);

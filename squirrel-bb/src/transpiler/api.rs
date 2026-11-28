@@ -1,14 +1,16 @@
-//! `ModernEngine.Transpiler`, the script API:
-//! - `add(modID, script, functionPath, transpiler)`: register `transpiler` (a function
-//!   taking the `_code` object) for the function at `functionPath` in `script`. Throws
-//!   when the script has already loaded, doesn't exist, or the path names no single
-//!   function (listing what there is).
-//! - `listFunctions(script)`: every function in the script's code as
-//!   `{ path, name, line, params }`, without running it.
-//! - `printFunctions(script)`: the same, logged as an indented list.
-//! - `disassemble(script, functionPath)`: that function's code as text.
-//!
-//! And `ModernEngine.Op`: the opcodes by name (`ModernEngine.Op.Load`).
+//! The script API:
+//! - `mod.transpile(script, function, transpiler)` on Modern Hooks' mod objects
+//!   (`::Hooks.SQClass.Mod`): register `transpiler` (a function taking the `_code`
+//!   object) for the function at path `function` in `script`. Throws when the script has
+//!   already loaded (saying what loaded it), doesn't exist, or the path names no single
+//!   function (listing what there is). The method is put on the class as soon as Modern
+//!   Hooks makes it ([`offer_mod_method`], after each `include`), before any mod's
+//!   preload file runs; without Modern Hooks there is none.
+//! - `ModernEngine.Transpiler`, for writing transpilers, with or without Modern Hooks:
+//!   - `listFunctions(script)`: every function in the script's code as
+//!     `{ path, name, line, params }`, without running it; `printFunctions(script)` logs
+//!     them; `disassemble(script, function)` gives that function's code as text;
+//!   - `Op`: the opcodes by name (`ModernEngine.Transpiler.Op.Load`).
 
 use squirrel::bytecode::{self, Constant, FunctionEntry, FunctionPath, FunctionProto};
 use squirrel::{SQVM, SqArray, SqRef, SqStrongRef, SqTable};
@@ -19,8 +21,8 @@ use crate::html_log::{self, Class};
 use crate::source::{LoadedScript, ScriptSource};
 use crate::state::SharedState;
 
-/// The `ModernEngine.Op` table: each opcode's value by its name.
-pub(crate) fn op_table(vm: &SQVM) -> SqStrongRef {
+/// The `ModernEngine.Transpiler.Op` table: each opcode's value by its name.
+fn op_table(vm: &SQVM) -> SqStrongRef {
 	let mut table = SqTable::new(vm);
 	for op in squirrel::bytecode::Op::ALL {
 		table.set(op.name(), *op as u8 as i64);
@@ -28,17 +30,26 @@ pub(crate) fn op_table(vm: &SQVM) -> SqStrongRef {
 	table.to_strong()
 }
 
-/// Build the `ModernEngine.Transpiler` table and the `_code` class.
+/// Build the `_code` class and `mod.transpile`, and give the `ModernEngine.Transpiler`
+/// table.
 pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedState<S>) -> SqStrongRef {
 	let classes = super::code_object::build_classes(vm);
-	state.borrow_mut().transpilers.classes = Some(classes);
-
-	let add = {
+	let transpile = {
 		let state = state.clone();
-		vm.make_closure(move |vm: &SQVM, mod_id: &str, script: &str, function: &str, transpiler: SqStrongRef| -> Result<(), String> {
-			add(vm, &state, mod_id, script, function, transpiler)
+		vm.make_closure(move |vm: &SQVM, script: &str, function: &str, transpiler: SqStrongRef| -> Result<(), String> {
+			// `this` is the mod object.
+			let mod_id = vm
+				.this_ref()
+				.call_method_ret::<String, _>(vm, "getID", ())?
+				.ok_or("transpile is a method of a Modern Hooks mod (`::Hooks.register(...)`)")?;
+			add(vm, &state, &mod_id, script, function, transpiler)
 		})
 	};
+	{
+		let mut st = state.borrow_mut();
+		st.transpilers.classes = Some(classes);
+		st.transpilers.mod_method = Some(transpile);
+	}
 	let list = {
 		let state = state.clone();
 		vm.make_closure(move |vm: &SQVM, script: &str| -> Result<SqStrongRef, String> {
@@ -65,19 +76,46 @@ pub(crate) fn install<S: ScriptSource + 'static>(vm: &mut SQVM, state: &SharedSt
 			Ok(super::code_object::disassemble(&code))
 		})
 	};
+	let op = op_table(vm);
 	let mut table = SqTable::new(vm);
-	table.set("add", add);
-	table.set("disassemble", disassemble);
 	table.set("listFunctions", list);
 	table.set("printFunctions", print);
+	table.set("disassemble", disassemble);
+	table.set("Op", op);
 	table.to_strong()
+}
+
+/// Put `transpile` on Modern Hooks' mod class once it exists (see the module docs).
+/// Called after each script `include` runs, until it has.
+pub(crate) fn offer_mod_method<S: ScriptSource>(vm: &SQVM, state: &SharedState<S>) {
+	let method = {
+		let st = state.borrow();
+		match (&st.transpilers.mod_method, st.transpilers.mod_method_installed) {
+			(Some(method), false) => method.clone(),
+			_ => return,
+		}
+	};
+	let Some(SqRef::Table(hooks)) = SqTable::root(vm).get_ref("Hooks") else { return };
+	let Some(SqRef::Table(classes)) = hooks.get_ref("SQClass") else { return };
+	let Some(class) = classes.get_owned::<SqStrongRef>("Mod") else { return };
+	if !matches!(class.get_value::<SqRef>(vm), Some(SqRef::Other(squirrel::SqObjectType::Class))) {
+		return;
+	}
+	match class.new_slot(vm, "transpile", method) {
+		Ok(()) => state.borrow_mut().transpilers.mod_method_installed = true,
+		Err(e) => {
+			html_log::engine(Class::Error, "Transpiler", &format!("can't add transpile to Modern Hooks' mods: {e}"));
+			state.borrow_mut().transpilers.mod_method_installed = true;
+		}
+	}
 }
 
 fn add<S: ScriptSource>(vm: &SQVM, state: &SharedState<S>, mod_id: &str, script: &str, function: &str, transpiler: SqStrongRef) -> Result<(), String> {
 	let norm = normalize_path(script);
-	let what = format!("Transpiler.add(\"{mod_id}\", \"{norm}\", \"{function}\")");
+	let what = format!("{mod_id}: transpile(\"{norm}\", \"{function}\")");
 	if state.borrow().included.contains(&norm) {
-		return Err(format!("{what}: \"{norm}\" has already loaded; register transpilers before it loads"));
+		let how = state.borrow().transpilers.loaded_by.get(&norm).map_or_else(String::new, |by| by.describe());
+		return Err(format!("{what}: \"{norm}\" has already loaded{how}"));
 	}
 	let path = FunctionPath::parse(function).map_err(|e| format!("{what}: {e}"))?;
 	// Checked now, so a wrong path fails where the mod registers it, naming what there is.

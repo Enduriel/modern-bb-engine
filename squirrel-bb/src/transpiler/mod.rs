@@ -1,9 +1,9 @@
-//! Transpiler hooks (`ModernEngine.Transpiler`): a mod names a function in a script
+//! Transpiler hooks (`mod.transpile`, `ModernEngine.Transpiler`): a mod names a function in a script
 //! and a transpiler, a script function that rewrites that function's code before the
 //! script loads. For mod authors: `docs/modding.md`, "Transpiler hooks".
 //!
-//! - [`api`]: the script API (`add`, `listFunctions`, `printFunctions`,
-//!   `disassemble`) and `ModernEngine.Op`.
+//! - [`api`]: the script API (`mod.transpile`; `listFunctions`, `printFunctions`,
+//!   `disassemble` and `Op` in `ModernEngine.Transpiler`).
 //! - [`code_object`]: the `_code` object a transpiler gets, and its matchers.
 //! - [`edit`]: what that object edits, and instructions as tables.
 //! - [`report`]: how a failed transpiler is reported.
@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use squirrel::bytecode::{self, Code, FunctionPath, FunctionProto, disasm};
 use squirrel::{SQVM, SqStrongRef};
 
-pub(crate) use api::{install, op_table};
+pub(crate) use api::{install, offer_mod_method};
 use code_object::Classes;
 use edit::Edit;
 
@@ -40,20 +40,74 @@ pub(crate) struct Registration {
 	pub(crate) transpiler: SqStrongRef,
 }
 
-/// The transpilers registered for scripts not yet loaded, and the classes of `_code`
-/// and its matchers.
+/// The transpilers registered for scripts not yet loaded, the classes of `_code` and
+/// its matchers, and what loaded each script (for "too late" errors).
 #[derive(Default)]
 pub(crate) struct Transpilers {
 	by_script: HashMap<String, Vec<Registration>>,
 	classes: Option<Classes>,
+	/// `transpile`, for Modern Hooks' mod class once it exists.
+	mod_method: Option<SqStrongRef>,
+	mod_method_installed: bool,
+	/// Every script loaded so far, and what loaded it.
+	loaded_by: HashMap<String, LoadedBy>,
+	/// Whether a mod's preload file (`scripts/!mods_preload/`) has started.
+	mods_started: bool,
 	/// Every failure reported so far, as reported.
 	pub(crate) errors: Vec<String>,
+}
+
+/// What loaded a script.
+pub(crate) struct LoadedBy {
+	/// The script code that included it or made one of its classes: `source:line`.
+	caller: Option<String>,
+	/// Before any mod's preload file ran (preload.nut, `scripts/config/`, `scripts/dlc/`).
+	before_mods: bool,
+	/// While Modern Hooks ran its queue (from `scripts/!mods_preload/~~modern_hooks`).
+	during_queue: bool,
+}
+
+/// The preload file that runs Modern Hooks' queue.
+const MODERN_HOOKS_QUEUE: &str = "scripts/!mods_preload/~~modern_hooks";
+
+impl LoadedBy {
+	/// The error's explanation: `" (by …); …"`.
+	fn describe(&self) -> String {
+		let by = self.caller.as_ref().map_or_else(String::new, |c| format!(" (by {c})"));
+		if self.before_mods {
+			format!("{by}, before any mod's code runs, so no mod can change it")
+		} else if self.during_queue {
+			format!("{by} during Modern Hooks' queue; call mod.transpile in a queue function of ::Hooks.QueueBucket.First")
+		} else {
+			format!("{by}; call mod.transpile before it loads, in a queue function of ::Hooks.QueueBucket.First")
+		}
+	}
 }
 
 impl Transpilers {
 	/// Whether any transpiler targets `script`.
 	pub(crate) fn targets(&self, script: &str) -> bool {
 		self.by_script.contains_key(script)
+	}
+
+	/// How many scripts' loaders are recorded, and roughly their bytes, for the memory report.
+	pub(crate) fn loads_recorded(&self) -> usize {
+		self.loaded_by.len()
+	}
+
+	pub(crate) fn loads_bytes(&self) -> usize {
+		crate::memory_report::map_bytes(&self.loaded_by)
+			+ self.loaded_by.iter().map(|(k, v)| k.capacity() + v.caller.as_ref().map_or(0, String::capacity)).sum::<usize>()
+	}
+
+	/// `script` is loading, called by `caller`, with `load_stack` the scripts loading.
+	pub(crate) fn note_load(&mut self, script: &str, caller: Option<squirrel::Frame>, load_stack: &[String]) {
+		if script.starts_with("scripts/!mods_preload/") {
+			self.mods_started = true;
+		}
+		let caller = caller.and_then(|f| f.source.map(|s| format!("{s}:{}", f.line)));
+		let during_queue = load_stack.iter().any(|p| p == MODERN_HOOKS_QUEUE);
+		self.loaded_by.insert(script.to_string(), LoadedBy { caller, before_mods: !self.mods_started, during_queue });
 	}
 }
 

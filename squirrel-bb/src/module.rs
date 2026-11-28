@@ -43,9 +43,12 @@ pub(crate) fn include<S: ScriptSource>(
 			.ok_or_else(|| ScriptError::NotFound(norm.clone()))?,
 	};
 
+	let caller = vm.calling_script();
 	{
 		let mut st = state.borrow_mut();
 		st.included.insert(norm.clone());
+		let st = &mut *st;
+		st.transpilers.note_load(&norm, caller, &st.load_stack);
 		st.load_stack.push(norm.clone());
 	}
 
@@ -96,6 +99,8 @@ pub(crate) fn include<S: ScriptSource>(
 	let result = closure.and_then(|closure| closure.call_with_this(vm, &scope, ()));
 
 	state.borrow_mut().load_stack.pop();
+	// Modern Hooks' mod class gets `mod.transpile` as soon as a script made it.
+	crate::transpiler::offer_mod_method(vm, state);
 	result.map_err(ScriptError::Runtime)?;
 	// A base class is stamped as soon as its script has run (see `adopt_base`).
 	adopt_base(vm, state, &norm);
@@ -141,6 +146,7 @@ impl<S: ScriptSource> crate::memory_report::ReportMemory for ModuleSystem<S> {
 		report.add("module system", "class parents", st.parents.len(), map_bytes(&st.parents));
 		report.add("module system", "class name hashes", st.by_hash.len(), map_bytes(&st.by_hash));
 		report.add("module system", "instance counts", st.instance_counts.len(), map_bytes(&st.instance_counts));
+		report.add("module system", "scripts' loaders (transpilers)", st.transpilers.loads_recorded(), st.transpilers.loads_bytes());
 	}
 }
 

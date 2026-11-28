@@ -1,5 +1,5 @@
 //! The VM's opcodes (`sqopcodes.h`), by name. Scripts see them as
-//! `ModernEngine.Op.<Name>`; the set is part of the modding API and versioned in
+//! `ModernEngine.Transpiler.Op.<Name>`; the set is part of the modding API and versioned in
 //! `docs/modding.md`, since a newer VM can change it.
 
 macro_rules! opcodes {
