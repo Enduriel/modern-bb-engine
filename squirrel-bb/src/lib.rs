@@ -24,6 +24,7 @@ mod font_file;
 pub mod frame_timing;
 pub mod modern_engine;
 mod error;
+pub mod file_names;
 mod error_report;
 pub use error_report::{report_script_errors, terminal_text};
 mod hash;

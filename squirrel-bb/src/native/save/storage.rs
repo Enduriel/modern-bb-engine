@@ -33,12 +33,32 @@ pub(crate) enum Storage {
 	Dir(PathBuf),
 }
 
+/// Save `name`'s file, relative to the saves folder, or an error if it wouldn't be in
+/// the folder. The name is a script's (`World.save`, `PersistenceManager`, with a
+/// company's name in an ironman save's), and joining it to the folder as it comes
+/// would follow a `..` out of it, or drop the folder for an absolute path (on Windows
+/// a drive's, too): reading, replacing and deleting `.sav` files anywhere. A name is
+/// taken when every part of its path is a plain name, so one with a `/` still names a
+/// file in a sub-folder of the saves folder, as it always did. No part may be one of
+/// Windows' devices, on any system (`COM1` would be `COM1.sav`, which Windows before 11
+/// opens as the port), so a save's name works on every system or none.
+fn file_of(name: &str) -> Result<PathBuf, String> {
+	let file = PathBuf::from(format!("{name}.sav"));
+	let inside = !name.contains('\0')
+		&& file.components().all(|c| matches!(c, std::path::Component::Normal(part) if !part.to_str().is_some_and(crate::file_names::is_windows_device)));
+	if !inside {
+		return Err(format!("\"{name}\" doesn't name a save in the saves folder"));
+	}
+	Ok(file)
+}
+
 impl Storage {
-	fn path(dir: &std::path::Path, name: &str) -> PathBuf {
-		dir.join(format!("{name}.sav"))
+	fn path(dir: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+		Ok(dir.join(file_of(name)?))
 	}
 
 	pub fn write(&self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+		let file = file_of(name)?;
 		match self {
 			Storage::Memory(m) => {
 				m.borrow_mut().insert(name.to_string(), bytes);
@@ -47,7 +67,7 @@ impl Storage {
 			Storage::Dir(dir) => {
 				std::fs::create_dir_all(dir).map_err(|e| format!("save directory: {e}"))?;
 				let temp = write_temp(dir, name, &bytes).map_err(|e| format!("writing save {name}: {e}"))?;
-				commit(dir, &temp, &Self::path(dir, name)).map_err(|e| {
+				commit(dir, &temp, &dir.join(file)).map_err(|e| {
 					let _ = std::fs::remove_file(&temp);
 					format!("writing save {name}: {e}")
 				})
@@ -58,7 +78,7 @@ impl Storage {
 	pub fn read(&self, name: &str) -> Result<Vec<u8>, String> {
 		match self {
 			Storage::Memory(m) => m.borrow().get(name).cloned().ok_or_else(|| format!("no save named {name}")),
-			Storage::Dir(dir) => std::fs::read(Self::path(dir, name)).map_err(|e| format!("reading save {name}: {e}")),
+			Storage::Dir(dir) => std::fs::read(Self::path(dir, name)?).map_err(|e| format!("reading save {name}: {e}")),
 		}
 	}
 
@@ -73,7 +93,7 @@ impl Storage {
 			Storage::Dir(dir) => {
 				use std::io::Read;
 				let mut head = Vec::with_capacity(limit);
-				std::fs::File::open(Self::path(dir, name))
+				std::fs::File::open(Self::path(dir, name)?)
 					.and_then(|f| f.take(limit as u64).read_to_end(&mut head))
 					.map_err(|e| format!("reading save {name}: {e}"))?;
 				Ok(head)
@@ -101,7 +121,7 @@ impl Storage {
 	pub fn exists(&self, name: &str) -> bool {
 		match self {
 			Storage::Memory(m) => m.borrow().contains_key(name),
-			Storage::Dir(dir) => Self::path(dir, name).is_file(),
+			Storage::Dir(dir) => Self::path(dir, name).is_ok_and(|p| p.is_file()),
 		}
 	}
 
@@ -111,7 +131,9 @@ impl Storage {
 				m.borrow_mut().remove(name);
 			}
 			Storage::Dir(dir) => {
-				let _ = std::fs::remove_file(Self::path(dir, name));
+				if let Ok(path) = Self::path(dir, name) {
+					let _ = std::fs::remove_file(path);
+				}
 			}
 		}
 	}
@@ -378,6 +400,75 @@ mod tests {
 		assert_eq!(storage.read_meta("bb_probe_own").unwrap().0, Format::Own);
 		for name in ["bb_probe_broken", "bb_probe_junk", "bb_probe_missing"] {
 			assert!(storage.read_meta(name).is_err(), "{name}");
+		}
+	}
+
+	/// A name that would take a save out of the folder is no save's: nothing is written, read, found or deleted under it.
+	#[test]
+	fn names_that_leave_the_folder_are_refused() {
+		let outer = Folder::new("names");
+		let saves = outer.0.join("savegames");
+		std::fs::create_dir_all(saves.join("bb_probe_sub")).unwrap();
+		let outside = outer.0.join("bb_probe_outside.sav");
+		std::fs::write(&outside, b"not ours").unwrap();
+		let storage = Storage::Dir(saves.clone());
+		let absolute = outer.0.join("bb_probe_outside").to_string_lossy().into_owned();
+		let mut names = vec!["../bb_probe_outside", "bb_probe_sub/../../bb_probe_outside", absolute.as_str(), "/bb_probe_outside", "bb_probe_\0x"];
+		if cfg!(windows) {
+			names.extend(["..\\bb_probe_outside", "\\bb_probe_outside", "C:bb_probe_x"]);
+		}
+		for name in names {
+			assert!(storage.write(name, b"new".to_vec()).is_err(), "write {name:?}");
+			assert!(storage.read(name).is_err(), "read {name:?}");
+			assert!(storage.read_meta(name).is_err(), "read_meta {name:?}");
+			assert!(!storage.exists(name), "exists {name:?}");
+			storage.delete(name);
+		}
+		assert_eq!(std::fs::read(&outside).unwrap(), b"not ours", "the file outside is as it was");
+		let left: Vec<_> = std::fs::read_dir(&outer.0).unwrap().flatten().map(|e| e.file_name()).collect();
+		assert_eq!(left.len(), 2, "nothing new beside the folder: {left:?}");
+		assert!(std::fs::read_dir(&saves).unwrap().flatten().all(|e| e.file_name() == "bb_probe_sub"), "nothing written in the folder");
+		// A sub-folder of the saves folder stays inside it: such a name works when the
+		// sub-folder exists, as before.
+		storage.write("bb_probe_sub/bb_probe_x", b"inside".to_vec()).unwrap();
+		assert_eq!(storage.read("bb_probe_sub/bb_probe_x").unwrap(), b"inside");
+		assert!(storage.exists("bb_probe_sub/bb_probe_x"));
+		storage.delete("bb_probe_sub/bb_probe_x");
+		assert!(!storage.exists("bb_probe_sub/bb_probe_x"));
+		// Dots that are part of a file's name leave nothing.
+		for name in ["bb_probe_v1.2", "bb_probe_..", "bb_probe_sub/..bb_probe_x"] {
+			storage.write(name, b"dots".to_vec()).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!(storage.read(name).unwrap(), b"dots");
+			storage.delete(name);
+		}
+		// The store kept in memory takes the same names.
+		let memory = Storage::Memory(RefCell::default());
+		assert!(memory.write("../bb_probe_outside", b"new".to_vec()).is_err());
+		assert!(memory.names().is_empty());
+	}
+
+	/// A name that is one of Windows' devices (`COM1.sav` opens the port before Windows
+	/// 11) is no save's on any system, in the folder or a sub-folder of it. Refused, so
+	/// nothing is written under these names.
+	#[test]
+	fn windows_device_names_are_refused() {
+		let folder = Folder::new("devices");
+		std::fs::create_dir_all(folder.0.join("bb_probe_sub")).unwrap();
+		let storage = Storage::Dir(folder.0.clone());
+		let memory = Storage::Memory(RefCell::default());
+		for name in ["CON", "nul", "Aux", "PRN", "COM1", "com9", "LPT1", "COM¹", "CONOUT$", "NUL.bb_probe", "bb_probe_sub/COM1", "COM1/bb_probe_x"] {
+			assert!(storage.write(name, b"new".to_vec()).is_err(), "write {name:?}");
+			assert!(storage.read(name).is_err(), "read {name:?}");
+			assert!(!storage.exists(name), "exists {name:?}");
+			assert!(memory.write(name, b"new".to_vec()).is_err(), "write {name:?} to memory");
+		}
+		assert!(memory.names().is_empty());
+		assert!(std::fs::read_dir(&folder.0).unwrap().flatten().all(|e| e.file_name() == "bb_probe_sub"), "nothing written");
+		// Names that only start like one are saves.
+		for name in ["bb_probe_con", "bb_probe_sub/bb_probe_COM10"] {
+			storage.write(name, b"save".to_vec()).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!(storage.read(name).unwrap(), b"save");
+			storage.delete(name);
 		}
 	}
 
