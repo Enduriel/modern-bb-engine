@@ -162,6 +162,10 @@ differences are deliberate:
   borderless window (exclusive only on Linux under X11).
 - **Text on the map in any language,** where the original shows only Western European
   characters.
+- **Stricter with scripts' arguments:** a mod that passes one of the engine's functions
+  an argument of the wrong type gets a script error naming the parameter, where the
+  original read garbage or converted it without a word. A save's string and bool writes
+  still take any value, as the original's do, with a warning in the log.
 
 The full list, with what mods can notice: [docs/differences.md](docs/differences.md).
 
@@ -192,7 +196,9 @@ if the problem goes away with them removed from the game's `data` folder, say th
 
 ## For modders
 
-Mods made for the original run unchanged. `bb` also adds a few things mods can use
+Mods made for the original run unchanged, unless they pass one of the engine's functions
+an argument of the wrong type, which the original let through and `bb` reports as a
+script error (see above). `bb` also adds a few things mods can use
 (fonts for any language, Squirrel 3.2's string functions, portraits of map entities),
 which a mod checks for, or requires, through Modern Hooks as the mod `mod_modern_engine`:
 see [docs/modding.md](docs/modding.md).

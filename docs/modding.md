@@ -118,12 +118,12 @@ if ("ModernEngine" in ::getroottable())
 }
 ```
 
-`::ModernEngine.registerFont(path, options = null)`:
+`::ModernEngine.registerFont(path [, options])`:
 
 - `path`: the font file in the game's files, as any file a mod ships (in its zip, e.g.
   under `gfx/<your mod>/`). TrueType (`.ttf`), OpenType (`.otf`) and collections
   (`.ttc`, the first font) are read.
-- `options`, a table; every member is optional:
+- `options`, left out or a table (not `null`); every member is optional:
   - `For`: the vanilla font, or an array of them, this font stands in for; or `"*"`
     (the default) for all of them. Either a bitmap font of the map: `"cinzel_bold_20"`
     (settlement, party and location names), `"cinzel_bold_100"` (region names) or
@@ -619,3 +619,57 @@ which release did. `rN` is a register, `lit` a literal's index, `→` a jump.
 | `NewSlotA` (58) | 1 attributes, 2 static | class r | key r (attributes r − 1) | value r | Adds a class member |
 | `GetBase` (59) | rA | | | | rA = the function's base class |
 | `Close` (60) | | first r | | | Closes outer values from that register |
+
+## Natives check their arguments' types (0.4.0)
+
+The original game checks only how many arguments a native gets. A wrong type passes
+silently: a `null`, string or table given for a number reads garbage (`Math.abs(null)` is
+the address of the script VM), a float given for an integer is truncated, any value given
+for a string or bool is converted (`_out.writeString([1])` saves `"(array : 0x0EE9CC10)"`),
+and any instance is read as whatever native object the native expects. A mod with such a
+bug often looks like it works.
+
+The modern engine checks every native argument's type and raises a script error instead,
+in the words of Squirrel's own parameter check:
+
+```
+parameter 1 has an invalid type 'float' ; expected: 'integer'
+parameter 2 has an invalid type 'vec2f' ; expected: 'vec2i'
+property 'HeatCost': the value has an invalid type 'string' ; expected: 'integer|float'
+parameter 1: expected an actor (scripts/entity/tactical/actor), got a 'tree'
+```
+
+- A number parameter takes an integer or a float; an integer parameter takes only an
+  integer. Convert explicitly (`x.tointeger()`, or `Math.round(x)`; `Math.floor` and
+  `Math.ceil` return floats in this game), which behaves the same on both engines.
+- A string parameter takes only a string, a bool parameter only a bool (`!!x` or `x != 0`
+  where a script has a number). The save streams' `writeString` and `writeBool` are the
+  exception (see the table below).
+- A native object parameter (`vec2f`, `vec2i`, `color`, a tile, a navigator's settings, …)
+  takes only an object of that class, not another native class and not a table.
+- An entity parameter takes the entity or a `WeakTableRef` to it, and the entity must be
+  of the kind the native works on: an actor (`scripts/entity/tactical/actor`) for the
+  tactical navigator's moves and costs; any battle entity
+  (`scripts/entity/tactical/entity`) for the shaker, `copySpritesFrom` and
+  `Tactical.addEntityToMap`; a world entity (`scripts/entity/world/world_entity`) for a
+  world entity's `getDistanceTo`, `getDirectionTo` and `isVisibleToEntity`. A roster's
+  `add` and `remove` take any unit a roster's `create` or `Tactical.spawnEntity` made,
+  whatever its class (vanilla's casualty roster holds `player_corpse_stub`s). A
+  `WeakTableRef` whose entity is gone still counts as no entity, as in the original.
+
+Where vanilla's own scripts pass another type, the native still takes it, so vanilla and
+mods doing the same keep working:
+
+| Native | Also takes |
+| --- | --- |
+| `Math.rand(min, max)`, `Math.min`, `Math.max`, `Math.abs`, `Math.seedRandom` | a float (truncated) |
+| `World.getTileSquare(x, y)` | float coordinates (truncated) |
+| the tactical navigator's `getCostForPath` (fatigue) and `getTurnsRequiredForPath` (AP) | a float (truncated) |
+| a sprite's `fadeToAlpha` (duration) | a float (truncated) |
+| the tactical navigator settings' `HeatCost` | a float (truncated) |
+| the save streams' `writeU8` … `writeI32` | a float (truncated as the original does) |
+| the save streams' `writeString`, `writeBool` | any value, converted as the original converts it (`tostring` text, `null` as `"(null : 0x00000000)"`; truth), with a warning in the log naming its type: vanilla's flags save any value that isn't a number or bool with `writeString` |
+| `Tactical.getEntityByID`, `World.getEntityByID` | `null` (no entity) |
+
+A mod that passes the right types works the same on both engines; nothing needs to check
+which engine it runs on.
