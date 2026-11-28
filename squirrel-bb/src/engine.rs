@@ -180,6 +180,7 @@ impl<S: ScriptSource + 'static> Engine<S> {
 			config.engine_seed.map_or_else(crate::native::EngineRng::unseeded, |s| crate::native::EngineRng::seeded(s ^ RAIN_SEED)),
 		);
 		tactical_rain.install(&mut vm);
+		let saves = SaveSystem::new();
 		// Leaving a campaign empties the world (after every `World` native exists).
 		crate::native::world_clear_scene::install(
 			&mut vm,
@@ -192,6 +193,7 @@ impl<S: ScriptSource + 'static> Engine<S> {
 				birds: natives.birds.clone(),
 				waves: natives.waves.clone(),
 				particles: natives.world_particles.clone(),
+				campaign_end: Box::new(saves.campaign_end_hook()),
 			},
 		);
 		// Silent until the host gives it an output; its own random stream, as the original's.
@@ -223,7 +225,6 @@ impl<S: ScriptSource + 'static> Engine<S> {
 		// The world keeps the tile under the mouse.
 		root_state.set_mouse_listener(world_entities.mouse_listener(natives.world_camera.clone(), world_grid.dims_reader()));
 		// Saving and loading, over every stateful part (in load order).
-		let saves = SaveSystem::new();
 		saves.install(&mut vm);
 		// After the natives it wraps (the clearScenes and World.load).
 		let collector = crate::collect::Collector::install(&mut vm, world_entities.populated_reader());

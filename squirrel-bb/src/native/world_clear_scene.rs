@@ -12,6 +12,9 @@
 //!   visibility (1.0), and fog of war (on);
 //! - `Time`'s virtual time (0) and speed (1).
 //!
+//! The campaign is over with its world, so what the save system kept for the
+//! campaign's saves goes too (the sections of its save's extension that nothing owns).
+//!
 //! The tiles stay (worldgen's `clearTiles` and `resizeScene` reset them), and so does
 //! the entity id counter, which every engine object draws from.
 //!
@@ -35,6 +38,8 @@ pub(crate) struct WorldScene {
 	pub birds: super::world_birds::Birds,
 	pub waves: Waves,
 	pub particles: ParticlesHandle,
+	/// The save system's part (`SaveSystem::campaign_end_hook`).
+	pub campaign_end: Box<dyn Fn()>,
 }
 
 /// Replace `World.clearScene` (installed with the clock, which it keeps resetting) with
@@ -55,6 +60,7 @@ pub(crate) fn install(vm: &mut SQVM, scene: WorldScene) {
 		scene.birds.borrow_mut().clear();
 		scene.waves.borrow_mut().clear();
 		scene.particles.borrow_mut().clear();
+		(scene.campaign_end)();
 		Ok(())
 	});
 	if let Some(mut world) = SqTable::root(vm).get::<SqTable>("World") {

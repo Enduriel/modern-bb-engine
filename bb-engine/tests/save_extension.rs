@@ -138,3 +138,96 @@ fn the_extension_rides_after_the_fog_and_survives_its_absence() {
 	load(&engine, "bb_probe_junk");
 	assert_eq!(recorder.loads.borrow().last(), Some(&None));
 }
+
+const MENU: &str = "::RootState.get(\"MainMenuState\").m.MainMenuScreen";
+const AT_MENU: &str = "::RootState.get(\"WorldState\") == null && ::RootState.get(\"MainMenuState\").m.MainMenuScreen.isVisible() && !::RootState.get(\"MainMenuState\").m.MainMenuScreen.isAnimating()";
+const LOADED: &str = "::RootState.get(\"WorldState\") != null && (\"State\" in ::World) && ::World.State != null && ::World.State.getPlayer() != null && !::LoadingScreen.isVisible()";
+
+fn until(engine: &harness::GameEngine, what: &str, cond: &str) {
+	for _ in 0..600 {
+		if bb_engine::tactical_player::eval_i64(engine, &format!("({cond}) ? 1 : 0")).unwrap() == Some(1) {
+			return;
+		}
+		harness::run_frame(engine, 1000.0 / 60.0).unwrap();
+	}
+	panic!("{what}: still not true after 600 frames: {cond}");
+}
+
+/// A campaign through the menu, as a player starts one.
+fn start(engine: &harness::GameEngine, company: &str) {
+	engine.run_script(&format!("{MENU}.getMainMenuModule().onNewCampaignButtonPressed();"), "new campaign").unwrap();
+	harness::run_frame(engine, 1000.0 / 60.0).unwrap();
+	engine
+		.run_script(
+			&format!(
+				"{MENU}.getNewCampaignMenuModule().onStartButtonPressed({{
+					companyName = \"{company}\", banner = \"banner_04\",
+					combatDifficulty = 1, economicDifficulty = 1, budgetDifficulty = 1,
+					ironman = false, explorationDifficulty = false,
+					lateGameCrisis = ::Const.World.GreaterEvilType.Random, permanentDestruction = false,
+					seed = \"rust-engine-test\", origin = \"scenario.early_access\"
+				}});"
+			),
+			"start",
+		)
+		.unwrap();
+	until(engine, "the campaign loading", LOADED);
+	engine.run_script("::World.State.setPause(true);", "pause").expect("pause");
+}
+
+fn quit(engine: &harness::GameEngine) {
+	engine.run_script("::World.State.exitGame();", "quit to the menu").unwrap();
+	until(engine, "back at the menu", AT_MENU);
+}
+
+/// A section nothing here owns belongs to the campaign it was loaded with: it is
+/// written back into that campaign's saves, and into no other campaign's. It once
+/// stayed for the rest of the run, in every save made after the load.
+#[test]
+fn a_kept_section_stays_with_its_campaign() {
+	if !Path::new(harness::STEAM_DATA_DIR).exists() {
+		bb_engine::harness::skip("no Steam install");
+		return;
+	}
+	let folder = Folder(std::env::temp_dir().join(format!("bb-save-extension-kept-{}", std::process::id())));
+	let _ = std::fs::remove_dir_all(&folder.0);
+	let file = |name: &str| folder.0.join(format!("{name}.sav"));
+	let foreign_tail = extension(&[("other.mod", &[1, 2, 3])]);
+
+	let mut engine = harness::open_install(Path::new(harness::STEAM_DATA_DIR)).expect("open install");
+	engine.vm_mut().install_standard_error_handlers();
+	engine.saves().set_directory(folder.0.clone());
+	harness::boot_menu(&engine).expect("boot the menu");
+	harness::install_autoplay(&engine).expect("autoplay");
+	until(&engine, "the main menu", AT_MENU);
+
+	// Campaign A, saved by a build with another mod's section.
+	start(&engine, "Company A");
+	engine.run_script("::World.State.saveCampaign(\"bb_probe_a\");", "save").expect("save");
+	let plain = std::fs::read(file("bb_probe_a")).expect("A's save");
+	assert_ne!(&plain[plain.len() - 4..], b"BBME", "nothing after the fog");
+	let mut foreign = plain.clone();
+	foreign.extend_from_slice(&foreign_tail);
+	std::fs::write(file("bb_probe_a_foreign"), &foreign).expect("write");
+	load(&engine, "bb_probe_a_foreign");
+	engine.run_script("::World.State.saveCampaign(\"bb_probe_a_again\");", "save").expect("save");
+	assert!(std::fs::read(file("bb_probe_a_again")).expect("A again").ends_with(&foreign_tail), "A keeps its section");
+
+	// A load that fails after the world was cleared leaves no campaign, and none of the
+	// last one's sections (the file: the start of A's save, cut inside its map).
+	let mut broken = plain[..4096].to_vec();
+	broken.extend_from_slice(&foreign_tail);
+	std::fs::write(file("bb_probe_broken"), &broken).expect("write");
+	assert!(engine.run_script("::World.load(\"bb_probe_broken\");", "load").is_err(), "the broken save loaded");
+	engine.run_script("::World.save(\"bb_probe_after_broken\", null);", "save").expect("save");
+	let after = std::fs::read(file("bb_probe_after_broken")).expect("the save after the failed load");
+	assert_ne!(&after[after.len() - 4..], b"BBME", "a save after a failed load carries campaign A's section");
+
+	// Campaign B, started after A was loaded with its section: B's saves have none.
+	load(&engine, "bb_probe_a_foreign");
+	quit(&engine);
+	start(&engine, "Company B");
+	engine.run_script("::World.State.saveCampaign(\"bb_probe_b\");", "save").expect("save");
+	let b = std::fs::read(file("bb_probe_b")).expect("B's save");
+	assert_ne!(&b[b.len() - 4..], b"BBME", "campaign B's save carries campaign A's section");
+}

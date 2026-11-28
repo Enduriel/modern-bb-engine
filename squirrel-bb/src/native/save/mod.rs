@@ -70,7 +70,7 @@ pub trait ExtensionSection {
 	fn save(&self, vm: &SQVM) -> Result<Option<Vec<u8>>, String>;
 	/// After a campaign loaded: the section's bytes, or `None` when the save has none (it
 	/// was written without it, or the original saved the campaign again and dropped the
-	/// extension).
+	/// extension). Only a load calls this: a new campaign doesn't.
 	fn load(&self, vm: &SQVM, bytes: Option<&[u8]>) -> Result<(), String>;
 }
 
@@ -104,8 +104,10 @@ struct Inner {
 	parts: RefCell<Vec<Rc<dyn SavePart>>>,
 	/// The extension's sections, by name.
 	sections: RefCell<BTreeMap<String, Rc<dyn ExtensionSection>>>,
-	/// The last loaded save's sections that no [`ExtensionSection`] here owns: written
-	/// back as they were.
+	/// The loaded campaign's sections that no [`ExtensionSection`] here owns: written
+	/// back as they were into that campaign's saves. They go with the campaign: when a
+	/// load clears the world for another one, and when the world is cleared on the way
+	/// back to the main menu.
 	kept: RefCell<BTreeMap<String, Vec<u8>>>,
 	/// The engine's parts for the original's layout (see [`original`]).
 	original: RefCell<Option<Rc<dyn original::world::OriginalWorld>>>,
@@ -221,8 +223,8 @@ fn warn(vm: &SQVM, message: &str) {
 	}
 }
 
-/// The extension's sections for a save: each owner's, and those kept from the last load
-/// that nothing here owns.
+/// The extension's sections for a save: each owner's, and those the campaign was loaded
+/// with that nothing here owns.
 fn extension_sections(inner: &Inner, vm: &SQVM) -> Result<BTreeMap<String, Vec<u8>>, String> {
 	let mut out = inner.kept.borrow().clone();
 	let sections: Vec<_> = inner.sections.borrow().values().cloned().collect();
@@ -260,6 +262,9 @@ fn load_campaign(inner: &Inner, classes: &StreamClasses, vm: &SQVM, file: String
 			let c = inner.callbacks.borrow();
 			(c.before_load.clone(), c.load.clone())
 		};
+		// The load clears the world first: from here on the campaign that was running
+		// is gone, whether or not this one loads, and its sections with it.
+		inner.kept.borrow_mut().clear();
 		original::import::load(world.as_ref(), &cx, version, before, after)?;
 		let found = extension::decode(cx.reader.borrow().rest()).unwrap_or_else(|e| {
 			// The original loads the save regardless; so does this engine.
@@ -268,6 +273,7 @@ fn load_campaign(inner: &Inner, classes: &StreamClasses, vm: &SQVM, file: String
 		});
 		return load_extension(inner, vm, found);
 	}
+	inner.kept.borrow_mut().clear();
 	let before = inner.callbacks.borrow().before_load.clone();
 	run_callback(vm, before, &stream);
 	let parts = inner.parts.borrow().clone();
@@ -281,7 +287,8 @@ fn load_campaign(inner: &Inner, classes: &StreamClasses, vm: &SQVM, file: String
 	}
 	let after = inner.callbacks.borrow().load.clone();
 	run_callback(vm, after, &stream);
-	Ok(())
+	// A save of this format has no extension: every owner hears so.
+	load_extension(inner, vm, BTreeMap::new())
 }
 
 impl SaveSystem {
@@ -318,6 +325,14 @@ impl SaveSystem {
 			}
 			Ok(())
 		}
+	}
+
+	/// The campaign's world is cleared on the way back to the main menu
+	/// (`World.clearScene`): the sections kept for its saves go with it, so the next
+	/// campaign's saves start without them.
+	pub(crate) fn campaign_end_hook(&self) -> impl Fn() + 'static {
+		let inner = self.inner.clone();
+		move || inner.kept.borrow_mut().clear()
 	}
 
 	/// The saves kept in memory, and their bytes (none when they go to a directory).
