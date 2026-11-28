@@ -1,5 +1,6 @@
 #![feature(c_variadic)]
 
+pub mod bytecode;
 mod class;
 mod consts;
 mod function;
