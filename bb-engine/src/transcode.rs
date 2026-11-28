@@ -294,8 +294,11 @@ fn transcode_object(r: &mut Reader, w: &mut Writer) -> TResult<()> {
 			w.f64(r.f32()? as f64); // value conversion, not bit-extension
 		}
 		RT_STRING => {
-			let len = r.u32()?; // _len (SQInteger): 4 -> 8
-			w.i64(len as i32 as i64);
+			// _len (SQInteger): 4 -> 8. Negative as the game's VM reads it (2 GB and
+			// over) is no length: sign-extended, our VM would be handed a negative one.
+			let len = r.i32()?;
+			let len = u32::try_from(len).map_err(|_| format!("negative string length in cnut: {len}"))?;
+			w.i64(i64::from(len));
 			let s = r.block(len as usize)?; // string bytes (decrypted if >= 8)
 			w.bytes(&s); // chars are 1 byte in both
 		}

@@ -55,3 +55,13 @@ fn a_chain_of_functions_deeper_than_the_stack_is_an_error() {
 	let error = transcode_cnut(&nested(100_000)).unwrap_err();
 	assert_eq!(error, format!("functions nested deeper than {MAX_FUNCTION_NESTING}"));
 }
+
+#[test]
+fn a_string_length_of_2_gb_or_more_is_an_error() {
+	// The script's source name: a string (`OT_STRING`) whose length's top bit is set.
+	let mut cnut = header();
+	for v in [PART, 0x0800_0010, 0x8000_0000] {
+		u32le(&mut cnut, v);
+	}
+	assert_eq!(transcode_cnut(&cnut).unwrap_err(), "negative string length in cnut: -2147483648");
+}
