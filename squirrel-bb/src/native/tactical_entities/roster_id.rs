@@ -10,7 +10,8 @@ use squirrel::{FromArg, SQVM, SqObjectType, SqRef, SqStrongRef};
 
 /// A roster id parameter: an integer, or a float read as one (truncated, as Sqrat's
 /// integer read does). Anything else is an error that says how to make an id from a name
-/// (so the mask is `.`: the check is this type's, with that message).
+/// (so the mask is `.`: the check is this type's, with that message). The roster it
+/// names is `RosterKey::of_id`'s: the id's 32 bits.
 pub(crate) struct RosterId(pub i64);
 
 impl FromArg for RosterId {

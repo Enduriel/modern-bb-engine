@@ -5,7 +5,8 @@
 
 use squirrel::{SQVM, SqStrongRef};
 
-use super::{GUEST_ROSTER_ID, PLAYER_ROSTER_ID, TacticalEntities, UnitSpriteData, create_unit, ignore_missing};
+use super::roster_key::RosterKey;
+use super::{TacticalEntities, UnitSpriteData, create_unit, ignore_missing};
 use crate::native::Sprites;
 use crate::class_name_hash;
 use crate::native::save::original::game_entity::GameEntity;
@@ -18,12 +19,12 @@ use crate::native::sprite_color::SpriteColor;
 use crate::native::world_entities::{argb, rgba};
 use crate::native::world_grid::brush_name;
 
-/// Our id of roster `r`.
-fn our_roster_id(r: Roster) -> i64 {
+/// Our key of roster `r`.
+fn our_roster_id(r: Roster) -> RosterKey {
 	match r {
-		Roster::Player => PLAYER_ROSTER_ID,
-		Roster::Guests => GUEST_ROSTER_ID,
-		Roster::Created(id) => id.into(),
+		Roster::Player => RosterKey::Player,
+		Roster::Guests => RosterKey::Guests,
+		Roster::Created(id) => RosterKey::Created(id),
 	}
 }
 
@@ -128,7 +129,7 @@ impl TacticalEntities {
 	/// The rosters as the original saves them (the battle's and the world's temporary
 	/// rosters aren't saved).
 	pub(crate) fn original_rosters(&self, vm: &SQVM) -> Result<Rosters, String> {
-		let units = |id: i64| -> Result<Vec<SavedUnit>, String> {
+		let units = |id: RosterKey| -> Result<Vec<SavedUnit>, String> {
 			let m = self.machine.borrow();
 			let sprite_class = m.sprite_class.clone().ok_or("save: sprite class missing")?;
 			let mut out = Vec::new();
@@ -170,12 +171,22 @@ impl TacticalEntities {
 			}
 			Ok(out)
 		};
-		let mut created: Vec<i64> = self.machine.borrow().rosters.keys().copied().filter(|&id| id >= 0).collect();
+		// Every created roster, by its id as the original's map orders them (unsigned).
+		let mut created: Vec<u32> = self
+			.machine
+			.borrow()
+			.rosters
+			.keys()
+			.filter_map(|key| match key {
+				RosterKey::Created(id) => Some(*id),
+				_ => None,
+			})
+			.collect();
 		created.sort_unstable();
 		Ok(Rosters {
-			player: units(PLAYER_ROSTER_ID)?,
-			guests: units(GUEST_ROSTER_ID)?,
-			created: created.into_iter().map(|id| Ok((id as u32, units(id)?))).collect::<Result<_, String>>()?,
+			player: units(RosterKey::Player)?,
+			guests: units(RosterKey::Guests)?,
+			created: created.into_iter().map(|id| Ok((id, units(RosterKey::Created(id))?))).collect::<Result<_, String>>()?,
 		})
 	}
 

@@ -34,9 +34,11 @@ mod original;
 mod overlay;
 mod placement;
 mod roster_id;
+mod roster_key;
 mod render;
 mod shaker;
 mod vision;
+use self::roster_key::RosterKey;
 use crate::module::Instantiator;
 use crate::native::moving_sprites::Moving;
 use crate::native::spin::Spin;
@@ -47,19 +49,6 @@ use crate::native::entity_arg::{RosterUnit, TacticalEntity};
 use crate::native::vec::{Position, TileCoords};
 use crate::native::{EntityIds, Sprites};
 
-/// The player company roster's id (real faction/settlement roster ids are >= 0).
-const PLAYER_ROSTER_ID: i64 = -1;
-/// The other fixed rosters: the world's guests (`World.getGuestRoster`), and a battle's
-/// casualties, survivors, retreated units and temporary units (`Tactical.get…Roster`).
-const GUEST_ROSTER_ID: i64 = -2;
-const CASUALTY_ROSTER_ID: i64 = -3;
-const SURVIVOR_ROSTER_ID: i64 = -4;
-const RETREAT_ROSTER_ID: i64 = -5;
-const TEMPORARY_ROSTER_ID: i64 = -6;
-/// The world's own temporary roster (`World.getTemporaryRoster`), where events and
-/// contracts put the people they offer; a different roster from the battle's
-/// (disassembled: `World+0x26c` vs `Tactical+0x2cc`).
-const WORLD_TEMPORARY_ROSTER_ID: i64 = -7;
 /// A render sprite handle for a tactical unit. Richer than the world sprite (units read
 /// more back): also `Rotation`, `Color`, `HasBrush`, `getBrush` and
 /// `setHorizontalFlipping`. Its colour and fades are a [`SpriteColor`], as the world's
@@ -147,11 +136,11 @@ impl UnitSpriteData {
 	}
 }
 
-/// The payload behind a roster handle: just its id (the roster's contents live in the
-/// machine, keyed by this id, so any handle to the same id shares state).
+/// The payload behind a roster handle: just its key (the roster's contents live in the
+/// machine, keyed by it, so any handle to the same roster shares state).
 #[derive(Clone)]
 struct RosterData {
-	id: i64,
+	id: RosterKey,
 }
 
 /// One registered tactical unit: its native id, the instance, and its faction (0 until a
@@ -209,7 +198,7 @@ struct UnitRecord {
 /// classes, the id counter, and the shared injected method closures.
 struct TacticalMachine {
 	instantiate: Instantiator,
-	rosters: HashMap<i64, Vec<SqStrongRef>>,
+	rosters: HashMap<RosterKey, Vec<SqStrongRef>>,
 	units: Vec<UnitRecord>,
 	by_identity: IdentityMap<usize>,
 	roster_class: Option<SqClass<RosterData>>,
@@ -1111,7 +1100,7 @@ impl TacticalEntities {
 
 		let mint_roster = {
 			let m = self.machine.clone();
-			move |vm: &SQVM, id: i64| -> Option<SqStrongRef> {
+			move |vm: &SQVM, id: RosterKey| -> Option<SqStrongRef> {
 				let class = m.borrow().roster_class.clone()?;
 				m.borrow_mut().rosters.entry(id).or_default();
 				Some(class.instantiate(vm, RosterData { id }))
@@ -1119,30 +1108,31 @@ impl TacticalEntities {
 		};
 		let get_roster = {
 			let mint = mint_roster.clone();
-			vm.make_closure(move |vm: &SQVM, RosterId(id): RosterId| mint(vm, id))
+			vm.make_closure(move |vm: &SQVM, RosterId(id): RosterId| mint(vm, RosterKey::of_id(id)))
 		};
 		let get_player_roster = {
 			let mint = mint_roster.clone();
-			vm.make_closure(move |vm: &SQVM| -> Option<SqStrongRef> { mint(vm, PLAYER_ROSTER_ID) })
+			vm.make_closure(move |vm: &SQVM| -> Option<SqStrongRef> { mint(vm, RosterKey::Player) })
 		};
-		let fixed_roster = |vm: &mut SQVM, id: i64| {
+		let fixed_roster = |vm: &mut SQVM, id: RosterKey| {
 			let mint = mint_roster.clone();
 			vm.make_closure(move |vm: &SQVM| -> Option<SqStrongRef> { mint(vm, id) })
 		};
-		let get_guest_roster = fixed_roster(vm, GUEST_ROSTER_ID);
-		let get_casualty_roster = fixed_roster(vm, CASUALTY_ROSTER_ID);
-		let get_survivor_roster = fixed_roster(vm, SURVIVOR_ROSTER_ID);
-		let get_retreat_roster = fixed_roster(vm, RETREAT_ROSTER_ID);
-		let get_temporary_roster = fixed_roster(vm, TEMPORARY_ROSTER_ID);
-		let get_world_temporary_roster = fixed_roster(vm, WORLD_TEMPORARY_ROSTER_ID);
-		// getAllRosters(): every created roster (factions', settlements'), by id. The
-		// fixed ones (player, guests, temporary) aren't among them (disassembled: the
-		// world keeps them apart from its roster map, 0x4f4340).
+		let get_guest_roster = fixed_roster(vm, RosterKey::Guests);
+		let get_casualty_roster = fixed_roster(vm, RosterKey::Casualties);
+		let get_survivor_roster = fixed_roster(vm, RosterKey::Survivors);
+		let get_retreat_roster = fixed_roster(vm, RosterKey::Retreated);
+		let get_temporary_roster = fixed_roster(vm, RosterKey::Temporary);
+		let get_world_temporary_roster = fixed_roster(vm, RosterKey::WorldTemporary);
+		// getAllRosters(): every created roster (factions', settlements', mods'), by id
+		// as the original's map orders them (unsigned). The fixed ones (player, guests,
+		// temporary) aren't among them (disassembled: the world keeps them apart from
+		// its roster map, 0x4f4340).
 		let get_all_rosters = {
 			let mint = mint_roster.clone();
 			let m = self.machine.clone();
 			vm.make_closure(move |vm: &SQVM| -> SqStrongRef {
-				let mut ids: Vec<i64> = m.borrow().rosters.keys().copied().filter(|&id| id >= 0).collect();
+				let mut ids: Vec<RosterKey> = m.borrow().rosters.keys().copied().filter(|id| matches!(id, RosterKey::Created(_))).collect();
 				ids.sort_unstable();
 				let mut list = SqArray::new(vm);
 				for id in ids {
@@ -1159,6 +1149,7 @@ impl TacticalEntities {
 			let m = self.machine.clone();
 			let mint = mint_roster.clone();
 			vm.make_closure(move |vm: &SQVM, RosterId(id): RosterId| {
+				let id = RosterKey::of_id(id);
 				m.borrow_mut().rosters.entry(id).or_default();
 				mint(vm, id)
 			})
@@ -1166,7 +1157,7 @@ impl TacticalEntities {
 		let delete_roster = {
 			let m = self.machine.clone();
 			vm.make_closure(move |RosterId(id): RosterId| {
-				m.borrow_mut().rosters.remove(&id);
+				m.borrow_mut().rosters.remove(&RosterKey::of_id(id));
 			})
 		};
 

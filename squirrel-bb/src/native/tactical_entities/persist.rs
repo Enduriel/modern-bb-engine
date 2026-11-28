@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use squirrel::{SQVM, SqStrongRef};
 
+use super::roster_key::RosterKey;
 use super::{TacticalMachine, UnitSpriteData, create_unit};
 use crate::native::save::stream::{SaveReader, SaveWriter};
 use crate::native::save::{LoadCx, SaveCx, SavePart};
@@ -106,7 +107,7 @@ impl SavePart for RostersPart {
 		let vm = cx.vm;
 		let (rosters, next_id) = {
 			let m = self.0.borrow();
-			let mut rosters: Vec<(i64, Vec<SqStrongRef>)> =
+			let mut rosters: Vec<(RosterKey, Vec<SqStrongRef>)> =
 				m.rosters.iter().map(|(id, units)| (*id, units.clone())).collect();
 			rosters.sort_by_key(|(id, _)| *id);
 			(rosters, m.ids.peek())
@@ -115,7 +116,7 @@ impl SavePart for RostersPart {
 		for (roster_id, units) in rosters {
 			{
 				let mut w = cx.writer.borrow_mut();
-				w.i64(roster_id);
+				w.i64(roster_id.code());
 				w.u32(units.len() as u32);
 			}
 			for unit in units {
@@ -160,7 +161,7 @@ impl SavePart for RostersPart {
 		for _ in 0..roster_count {
 			let (roster_id, unit_count) = {
 				let mut r = cx.reader.borrow_mut();
-				(r.i64()?, r.u32()?)
+				(RosterKey::from_code(r.i64()?), r.u32()?)
 			};
 			self.0.borrow_mut().rosters.entry(roster_id).or_default();
 			for _ in 0..unit_count {
@@ -173,7 +174,7 @@ impl SavePart for RostersPart {
 	}
 }
 
-fn load_unit(m: &Rc<RefCell<TacticalMachine>>, vm: &SQVM, roster_id: i64, cx: &LoadCx) -> Result<(), String> {
+fn load_unit(m: &Rc<RefCell<TacticalMachine>>, vm: &SQVM, roster_id: RosterKey, cx: &LoadCx) -> Result<(), String> {
 	let (path, id, faction, discovered, blocks_sight, pos) = {
 		let mut r = cx.reader.borrow_mut();
 		(r.str()?, r.i64()?, r.i64()?, r.bool()?, r.bool()?, (r.f64()?, r.f64()?))
