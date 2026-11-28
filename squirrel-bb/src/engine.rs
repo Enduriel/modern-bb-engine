@@ -167,7 +167,7 @@ impl<S: ScriptSource + 'static> Engine<S> {
 		let tactical_navigator = TacticalNavigator::new(&tactical_grid, tactical_entities.units());
 		tactical_navigator.set_motion(config.battle_motion);
 		tactical_navigator.install(&mut vm);
-		// After the navigator's update and the map's clearScene, which it wraps.
+		// After the navigator's update and clearScene, which it wraps.
 		tactical_entities.install_shaker(&mut vm);
 		let tactical_highlighter = crate::native::TacticalHighlighter::new(&tactical_grid, tactical_entities.units());
 		tactical_highlighter.install(&mut vm);

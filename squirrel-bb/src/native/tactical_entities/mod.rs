@@ -221,7 +221,12 @@ struct TacticalMachine {
 	/// The placed units whose sprites may change on their own (see `moving_sprites`),
 	/// as their [`owner`](Self::owner) keys.
 	moving: Moving<i64>,
+	/// Told when a unit leaves the battle (see [`Units::on_leave`]).
+	on_leave: Option<LeaveListener>,
 }
+
+/// Hears of a unit that left the battle, by its object's identity.
+type LeaveListener = Rc<dyn Fn(&SQVM, i64)>;
 
 impl TacticalMachine {
 	/// Forget every unit and roster, as a load does before it makes the save's (nothing
@@ -613,6 +618,20 @@ impl Units {
 		self.0.borrow().record(identity).map(|r| r.entity.clone())
 	}
 
+	/// Whether both identities are the same unit's (any of its class levels').
+	pub fn same(&self, a: i64, b: i64) -> bool {
+		let m = self.0.borrow();
+		m.by_identity.get(&a).is_some_and(|i| m.by_identity.get(&b) == Some(i))
+	}
+
+	/// Call `listener` with a unit's identity when it leaves the battle: it dies
+	/// (`die()`, `tile.removeObject()`) or a script takes it off the map
+	/// (`removeFromMap()`). Not when a move lifts it off its tile, and not for the units
+	/// `Tactical.clearScene()` takes off.
+	pub fn on_leave(&self, listener: impl Fn(&SQVM, i64) + 'static) {
+		self.0.borrow_mut().on_leave = Some(Rc::new(listener));
+	}
+
 	/// Move the unit onto `tile` the way the original's set-tile does (see
 	/// [`placement::place`]); no callbacks.
 	pub fn move_to(&self, identity: i64, tile: usize) -> Result<(), String> {
@@ -731,6 +750,7 @@ impl TacticalEntities {
 				shakes: Vec::new(),
 				ended_shakes: Vec::new(),
 				moving: Moving::default(),
+				on_leave: None,
 			})),
 		}
 	}
@@ -1508,6 +1528,7 @@ impl TacticalEntities {
 		m.sprite_class = None;
 		m.grid = None;
 		m.moving.clear();
+		m.on_leave = None;
 	}
 }
 

@@ -28,6 +28,7 @@ use super::NavState;
 use super::hop::{self, Hop, Phase};
 use super::travel::{movement_finish, movement_start, seen_by_player, tile};
 use crate::native::entity_arg::Actor;
+use crate::native::tactical_entities::Units;
 use crate::native::tactical_grid;
 
 /// A teleport in progress.
@@ -60,6 +61,18 @@ impl Teleport {
 			speed,
 			fades,
 			done: false,
+		}
+	}
+}
+
+impl Teleport {
+	/// End the teleport where it is, without landing: the unit is out of the flight
+	/// layer, and opaque again if the teleport fades it, as a landing leaves it. No
+	/// script runs.
+	pub(super) fn abandon(self, units: &Units, vm: &SQVM) {
+		units.set_flying(self.identity, false);
+		if self.fades {
+			units.opaque(vm, self.identity);
 		}
 	}
 }
@@ -209,13 +222,24 @@ fn land(
 }
 
 /// `Tactical.update()`: each teleport's next phase, in the order they started. One
-/// started during this update waits for the next.
+/// started during this update waits for the next. One that fails is over (the next
+/// update doesn't fail on it again); the first error is the update's.
 pub(super) fn update(nav: &Rc<RefCell<NavState>>, vm: &SQVM) -> Result<(), String> {
 	let ids: Vec<i64> = nav.borrow().teleports.iter().map(|t| t.identity).collect();
+	let mut result = Ok(());
 	for id in ids {
-		advance(nav, vm, id)?;
+		let Err(e) = advance(nav, vm, id) else { continue };
+		let (units, left) = {
+			let mut st = nav.borrow_mut();
+			let at = st.teleports.iter().position(|t| t.identity == id);
+			(st.units.clone(), at.map(|i| st.teleports.remove(i)))
+		};
+		if let Some(t) = left {
+			t.abandon(&units, vm);
+		}
+		result = result.and(Err(e));
 	}
-	Ok(())
+	result
 }
 
 fn advance(nav: &Rc<RefCell<NavState>>, vm: &SQVM, identity: i64) -> Result<(), String> {

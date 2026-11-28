@@ -53,6 +53,15 @@ pub(crate) struct Travel {
 	time: f32,
 }
 
+impl Travel {
+	/// End the move where it is, without landing: the unit is out of the flight layer
+	/// and opaque again, as a landing leaves it. No script runs.
+	pub(super) fn abandon(self, units: &Units, vm: &SQVM) {
+		units.set_flying(self.identity, false);
+		units.opaque(vm, self.identity);
+	}
+}
+
 pub(super) fn tile(g: &Grid, vm: &SQVM, id: usize) -> Result<SqStrongRef, String> {
 	tactical_grid::tile_handle(g, vm, id).ok_or_else(|| "travel: no tile class".to_string())
 }
@@ -131,7 +140,16 @@ pub(super) fn travel(nav: &Rc<RefCell<NavState>>, vm: &SQVM, entity: &Actor) -> 
 	let units = nav.borrow().units.clone();
 	units.cancel_shake(vm, identity);
 	if nav.borrow().travel.is_some() {
-		return advance(nav, vm);
+		let going = advance(nav, vm);
+		if going.is_err() {
+			// A move that fails is over; the next call doesn't fail on it again.
+			let left = nav.borrow_mut().travel.take();
+			if let Some(t) = left {
+				nav.borrow_mut().path.clear();
+				t.abandon(&units, vm);
+			}
+		}
+		return going;
 	}
 	let (grid, path) = {
 		let st = nav.borrow();

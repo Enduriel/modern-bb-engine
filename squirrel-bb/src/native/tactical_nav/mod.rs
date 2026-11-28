@@ -7,6 +7,11 @@
 //! along it with `travel` ([`travel`]) or straight to a tile with `teleport`
 //! ([`teleport`]), and swap places with `switchEntities`.
 //!
+//! The path, the move and the teleports are the battle's: `Tactical.clearScene()` ends
+//! them with the map they are on ([`end_battle`]). A move or teleport is also its unit's:
+//! it ends when the unit dies or a script takes it off the map ([`unit_left`]). Either
+//! way it ends where it is: nothing lands, no callback runs.
+//!
 //! Host-owned like the other services: it holds script references, so
 //! [`clear`](TacticalNavigator::clear) it before the VM closes.
 
@@ -124,8 +129,9 @@ impl TacticalNavigator {
 		self.state.borrow_mut().motion = motion;
 	}
 
-	/// Build the navigator and settings classes and set `Tactical.getNavigator`. Call
-	/// once, after the `Tactical` table exists.
+	/// Build the navigator and settings classes, set `Tactical.getNavigator` and
+	/// `Tactical.update`, and end the battle's moves in `Tactical.clearScene()`. Call
+	/// once, after the battle map is installed (its `clearScene` is wrapped).
 	pub fn install(&self, vm: &mut SQVM) {
 		let grid = self.state.borrow().grid.clone();
 		let settings_class = settings::build_class(vm, grid);
@@ -140,11 +146,30 @@ impl TacticalNavigator {
 			let st = self.state.clone();
 			vm.make_closure(move |vm: &SQVM| -> Result<(), String> { teleport::update(&st, vm) })
 		};
+		let inner_clear = SqTable::root(vm).get::<SqTable>("Tactical").and_then(|t| t.get::<SqStrongRef>("clearScene"));
+		let clear_scene = {
+			let st = self.state.clone();
+			vm.make_closure(move |vm: &SQVM| -> Result<(), String> {
+				end_battle(&st, vm);
+				match &inner_clear {
+					Some(inner) => inner.call(vm, ()),
+					None => Ok(()),
+				}
+			})
+		};
+		// The entity host holds this for as long as it lives: no strong reference back.
+		let st = Rc::downgrade(&self.state);
+		self.state.borrow().units.on_leave(move |vm, identity| {
+			if let Some(st) = st.upgrade() {
+				unit_left(&st, vm, identity);
+			}
+		});
 		let mut tactical = SqTable::root(vm)
 			.get::<SqTable>("Tactical")
 			.expect("Tactical table must be installed before TacticalNavigator");
 		tactical.set("getNavigator", get);
 		tactical.set("update", update);
+		tactical.set("clearScene", clear_scene);
 	}
 
 	/// Release every script reference. Call before the VM is closed.
@@ -155,6 +180,52 @@ impl TacticalNavigator {
 		st.path.clear();
 		st.travel = None;
 		st.teleports.clear();
+	}
+}
+
+/// `Tactical.clearScene()`'s share: the battle's move, teleports, path and footsteps end
+/// with its map, and the settings let go of its tiles. The scripts gate on
+/// `IsTravelling`, so a move left behind would hold up every battle after it.
+fn end_battle(nav: &Rc<RefCell<NavState>>, vm: &SQVM) {
+	let (units, travel, teleports) = {
+		let mut st = nav.borrow_mut();
+		st.path.clear();
+		st.markers.clear();
+		{
+			let mut settings = st.settings.borrow_mut();
+			settings.consider_empty = None;
+			settings.avoid_tile = None;
+		}
+		(st.units.clone(), st.travel.take(), std::mem::take(&mut st.teleports))
+	};
+	if let Some(t) = travel {
+		t.abandon(&units, vm);
+	}
+	for t in teleports {
+		t.abandon(&units, vm);
+	}
+}
+
+/// The unit with this identity left the battle (see `Units::on_leave`): its move (with
+/// the path it was on) or its teleport ends with it. A switch's other unit flies on.
+fn unit_left(nav: &Rc<RefCell<NavState>>, vm: &SQVM, identity: i64) {
+	let (units, travel, teleports) = {
+		let mut st = nav.borrow_mut();
+		let units = st.units.clone();
+		let travel = st.travel.take_if(|t| units.same(t.identity, identity));
+		if travel.is_some() {
+			st.path.clear();
+		}
+		let (left, stay) = std::mem::take(&mut st.teleports).into_iter().partition(|t| units.same(t.identity, identity));
+		st.teleports = stay;
+		let left: Vec<teleport::Teleport> = left;
+		(units, travel, left)
+	};
+	if let Some(t) = travel {
+		t.abandon(&units, vm);
+	}
+	for t in teleports {
+		t.abandon(&units, vm);
 	}
 }
 

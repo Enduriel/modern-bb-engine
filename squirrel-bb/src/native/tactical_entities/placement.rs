@@ -122,7 +122,16 @@ pub(super) fn remove_from_map(m: &Machine, vm: &SQVM, idx: usize) -> Result<(), 
 	}
 	ignore_missing(entity.call_method(vm, "onRemovedFromMap", ()))?;
 	unplace(m, idx);
+	left(m, vm, &entity);
 	Ok(())
+}
+
+/// Tell the listener that `entity` left the battle (see `Units::on_leave`).
+fn left(m: &Machine, vm: &SQVM, entity: &SqStrongRef) {
+	let listener = m.borrow().on_leave.clone();
+	if let Some(listener) = listener {
+		listener(vm, entity.identity());
+	}
 }
 
 /// `entity.die()`: the entity's `onFinish` runs (an actor's lifts its zones while still
@@ -134,6 +143,7 @@ pub(super) fn destroy(m: &Machine, vm: &SQVM, idx: usize) -> Result<(), String> 
 	ignore_missing(entity.call_method(vm, "onFinish", ()))?;
 	unplace(m, idx);
 	m.borrow_mut().units[idx].dead = true;
+	left(m, vm, &entity);
 	Ok(())
 }
 
