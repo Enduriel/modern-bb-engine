@@ -415,7 +415,7 @@ wrap_request_handler! {
 			error_string: Option<&CefString>,
 		) {
 			let why = error_string.map(|e| e.to_string()).unwrap_or_default();
-			self.shared.send(Event::RendererGone(format!("{why} (code {error_code})")));
+			self.shared.send(Event::RendererGone(super::page_gone::ended_why(&why, error_code)));
 		}
 	}
 }

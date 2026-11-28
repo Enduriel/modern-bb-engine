@@ -25,6 +25,7 @@ impl UiSession {
 	/// as the original's UI listener got them from its key queue (see
 	/// [`squirrel_bb::QueuedInput`]).
 	pub(super) fn game_frame(&self, ms: f64) -> Result<(), String> {
+		self.page_alive()?;
 		let keys = self.engine().begin_frame(ms);
 		if !keys.is_empty() {
 			self.keys_to_page(&keys);

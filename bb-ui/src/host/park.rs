@@ -81,6 +81,7 @@ impl UiHost {
 	/// way is asked already) or `wait` after the last call of the page's the game
 	/// served meanwhile. Whether it parked.
 	fn park_within(&self, wait: Duration, serve: &mut Serve) -> Result<bool, String> {
+		self.page_there()?;
 		if self.parked.get() || self.pending.borrow().is_some() {
 			return Ok(true);
 		}
@@ -131,7 +132,7 @@ impl UiHost {
 					deadline = Instant::now() + wait;
 				}
 				Event::RendererGone(why) => {
-					self.park_sent.set(None);
+					self.page_went(&why);
 					let error = format!("the page crashed: {why}");
 					self.deferred
 						.borrow_mut()

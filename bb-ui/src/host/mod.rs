@@ -64,6 +64,7 @@ mod memory_dump_trace;
 mod memory_flight;
 mod opening;
 mod page_frames;
+mod page_gone;
 mod page_log;
 mod page_requests;
 mod park;
@@ -110,6 +111,7 @@ pub use live_input::{Modifiers, MouseButton, coherent_key_code, modifiers_of};
 pub use bridge_server::RequestKind;
 pub use responder::Responder;
 pub use page_frames::PageFrames;
+pub use page_gone::PAGE_GONE;
 pub use page_log::{Echo, LogLine};
 #[cfg(target_os = "linux")]
 pub use paint_sink::DmaBufPlane;
@@ -331,6 +333,8 @@ pub struct UiHost {
 	late_park_noted: Cell<bool>,
 	/// What went wrong between the game and the page, for the owner to report.
 	notes: RefCell<Vec<String>>,
+	/// Why the page's renderer process ended, once it has ([`page_gone`]).
+	gone: RefCell<Option<String>>,
 	next_request: Cell<i32>,
 	/// Where the mouse was last sent, if anywhere.
 	pointer: Cell<Option<(i32, i32)>>,
@@ -455,6 +459,7 @@ impl UiHost {
 			park_sent: Cell::new(None),
 			late_park_noted: Cell::new(false),
 			notes: RefCell::new(Vec::new()),
+			gone: RefCell::new(None),
 			next_request: Cell::new(1),
 			pointer: Cell::new(None),
 			held: Cell::new(0),
@@ -537,7 +542,7 @@ impl UiHost {
 		mac::pump();
 		let mut events: Vec<Event> = self.deferred.borrow_mut().drain(..).collect();
 		events.extend(self.events.try_iter());
-		events.into_iter().filter_map(|e| self.take_park_answer(e)).collect()
+		events.into_iter().filter_map(|e| self.taken(e)).collect()
 	}
 
 	/// The next event, waiting up to `timeout` for one.
@@ -548,7 +553,7 @@ impl UiHost {
 				Some(event) => event,
 				None => recv(&self.events, deadline.checked_duration_since(Instant::now())?)?,
 			};
-			if let Some(event) = self.take_park_answer(event) {
+			if let Some(event) = self.taken(event) {
 				return Some(event);
 			}
 		}
@@ -560,12 +565,22 @@ impl UiHost {
 		let deadline = Instant::now() + timeout;
 		loop {
 			let left = deadline.checked_duration_since(Instant::now())?;
-			let Some(event) = self.take_park_answer(recv(&self.events, left)?) else { continue };
+			let Some(event) = self.taken(recv(&self.events, left)?) else { continue };
 			if wanted(&event) {
 				return Some(event);
 			}
 			self.deferred.borrow_mut().push_back(event);
 		}
+	}
+
+	/// `event` as the host takes it in, wherever it looks or waits for one: what it means
+	/// for the host itself is seen to (the page's process ended, the park on its way
+	/// answered), and what is left of it, if anything, is the caller's.
+	fn taken(&self, event: Event) -> Option<Event> {
+		if let Event::RendererGone(why) = &event {
+			self.page_went(why);
+		}
+		self.take_park_answer(event)
 	}
 
 	/// Send `name(args)` to the page's main frame.
@@ -778,6 +793,7 @@ impl UiHost {
 	/// Run `text` in the page as `kind` ([`ipc::CALL`] or [`ipc::EVAL`]) and wait for
 	/// its result, serving the page's calls into the game meanwhile.
 	fn run_in_page(&self, kind: &str, text: &str, serve: &mut Serve) -> Result<String, String> {
+		self.page_there()?;
 		// If the page waits (parked, or blocked in a call into the game), this is a
 		// nested call: it travels as that request's answer.
 		let nested = match self.pending.take() {
@@ -852,6 +868,7 @@ impl UiHost {
 					responder.respond(r#"{"done":true}"#.into());
 				}
 				Event::RendererGone(why) => {
+					self.page_went(&why);
 					let error = format!("the page crashed: {why}");
 					self.deferred
 						.borrow_mut()
