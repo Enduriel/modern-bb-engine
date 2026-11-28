@@ -219,8 +219,8 @@
 
 ::__payloadRecord <- function ( _handle, _function, _args )
 {
-	// The probe harness's own screen.
-	if (_handle.find("BbProbe") == 0)
+	// The harness's own screen (bb-test's, or the earlier probe runner's).
+	if (_handle.find("BbTest") == 0 || _handle.find("BbProbe") == 0)
 	{
 		return;
 	}

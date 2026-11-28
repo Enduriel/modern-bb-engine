@@ -27,9 +27,14 @@ python3 parity/capture.py menu/math        # only the launch that contains this 
 python3 parity/capture.py ui_payloads/world
 ```
 
-Capturing needs a probe runner that launches the original game (not part of this
-repository; point `BB_PROBE_RUNNER` at it). Probes are grouped by mode and seed, and each group is one game launch,
-so add probes to an existing group when you can.
+Capturing runs the original game through bb-test (the `bb-test` submodule:
+`cargo build --release` there, then point `BB_TEST` at `target/release/bb-test`, or put
+it on PATH), which takes turns with the game, runs it hidden and muted, and puts the
+player's install back after each launch. Setting `BB_PROBE_RUNNER` to an earlier probe
+runner (not part of this repository) uses that instead. The parity test builds each
+group's script with bb-test's own code (`bb_test_core`), so both engines run the same
+text. Probes are grouped by mode and seed, and each group is one game launch, so add
+probes to an existing group when you can.
 
 ## Writing a probe
 
@@ -61,8 +66,8 @@ To compare what gets logged, open a log window: log `PROBE_LOG <key>`, and every
 logged after it up to the next `PROBE` line (by the scripts or the engine, any tag or
 level) is compared, in count and order, as `PROBE <key> log = <n> rows` and
 `PROBE <key> log <i> = <class> <tag> <text>`. A window with no rows checks that nothing
-is logged. `capture.py` reads the window from the original's `log.html` (the runner
-prints only some rows); ours come from `html_log::set_tap`. An uncaught script error's
+is logged. bb-test reads the original's windows from its `log.html`; ours come from
+`html_log::set_tap`. An uncaught script error's
 row isn't compared this way. `campaign/sprites` uses windows for the original's
 `Entity` warning on a sprite name added twice:
 
@@ -72,8 +77,8 @@ p("unit add again", @() e.addSprite("bb_probe_dup").Saturation);
 ```
 
 A probe that has to watch the game over time sets `::BbProbe.DeferDone = true` and
-calls `::BbProbe.done()` from a scheduled event, as with the probe harness; the
-runner here then runs frames until it does. Only a group's last probe can defer.
+calls `::BbProbe.done()` from a scheduled event, as with bb-test's harness; the
+runner here then runs frames until it does. Such a probe runs in a launch of its own.
 
 A probe with a `// compare: subset` line is a coverage check: only the original's lines
 must appear in ours, and our extras are fine. `menu/natives` and `campaign/natives` list
