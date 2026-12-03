@@ -1,8 +1,9 @@
 //! [`SqStrongRef::plain_data_problem`]: whether a value is plain data, what JSON can hold:
 //! null, numbers, bools and strings, in tables (with string keys) and arrays, nested to
 //! any depth, without cycles. For natives that hand a value on as data (the UI bridge). A
-//! weak reference held in a container reads as what it refers to, as a script reading it
-//! gets.
+//! table's entry holding any other value is no problem: it is left out, as the original's
+//! UI leaves it. A weak reference held in a container reads as what it refers to, as a
+//! script reading it gets.
 //!
 //! It reads types only, in place on the stack (no copies of strings or containers), and
 //! builds the path to a bad value only on the way out of a failure. Each level of nesting
@@ -52,6 +53,20 @@ fn a(kind: SqObjectType) -> &'static str {
 	}
 }
 
+/// Whether a value of type `kind` reaches the UI.
+fn crosses(kind: SqObjectType) -> bool {
+	matches!(
+		kind,
+		SqObjectType::Null
+			| SqObjectType::Integer
+			| SqObjectType::Float
+			| SqObjectType::Bool
+			| SqObjectType::String
+			| SqObjectType::Table
+			| SqObjectType::Array
+	)
+}
+
 /// Check the value at absolute stack index `idx`; `containers` holds the tables and
 /// arrays on the way down (a cycle comes back to one of them).
 fn walk(vm: &SQVM, idx: i64, containers: &mut Vec<usize>) -> Result<(), Problem> {
@@ -97,6 +112,8 @@ fn walk(vm: &SQVM, idx: i64, containers: &mut Vec<usize>) -> Result<(), Problem>
 			if is_table && vm.get_type(top - 1) != SqObjectType::String {
 				let key_kind = format!("{:?}", vm.get_type(top - 1)).to_lowercase();
 				result = Err(Problem { path: Vec::new(), what: format!("has a {key_kind} key (only string keys reach the UI)") });
+			} else if is_table && !crosses(vm.get_type(top)) {
+				// Left out, as the original's UI leaves it.
 			} else if let Err(mut problem) = walk(vm, top, containers) {
 				problem.path.push(segment());
 				result = Err(problem);
@@ -132,13 +149,14 @@ mod tests {
 		assert_eq!(problem("(function() { local t = { x = 1 }; return [t, t]; })()"), None);
 
 		assert_eq!(problem("function() {}").as_deref(), Some("data is a function"));
-		assert_eq!(problem("{ items = [0, 1, 2, { icon = function() {} }] }").as_deref(), Some("data.items[3].icon is a function"));
+		assert_eq!(problem("[0, 1, 2, { icon = [function() {}] }]").as_deref(), Some("data[3].icon[0] is a function"));
 		assert_eq!(problem("[class {}]").as_deref(), Some("data[0] is a class"));
-		assert_eq!(problem("{ t = (class {})() }").as_deref(), Some("data.t is an instance"));
+		// A table's entry holding a value the UI can't is left out (Reforged's perk trees hold a function).
+		assert_eq!(problem("{ items = [0, 1, 2, { icon = function() {} }], t = (class {})(), c = class {} }"), None);
 		// A weak reference held in a table reads as what it refers to (as a script reading
 		// it gets): the table, or null once that is gone (the original sends the table too).
 		assert_eq!(problem("(function() { ::__keep <- { x = 1 }; return { w = ::__keep.weakref(), gone = {}.weakref() }; })()"), None);
-		assert_eq!(problem("(function() { ::__f <- function() {}; return { w = ::__f.weakref() }; })()").as_deref(), Some("data.w is a function"));
+		assert_eq!(problem("(function() { ::__f <- function() {}; return [::__f.weakref()]; })()").as_deref(), Some("data[0] is a function"));
 		assert_eq!(problem("{ x = { [1] = 2 } }").as_deref(), Some("data.x has a integer key (only string keys reach the UI)"));
 		assert_eq!(
 			problem("(function() { local t = { a = [] }; t.a.push(t); return t; })()").as_deref(),
