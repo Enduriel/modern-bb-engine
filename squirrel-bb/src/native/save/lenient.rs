@@ -71,7 +71,7 @@ pub(crate) fn warn(native: &str, kind: SqObjectType, expected: &str, wrote: &str
 }
 
 /// `kind` as Squirrel's `typeof` names it, with its article.
-fn type_name(kind: SqObjectType) -> &'static str {
+pub(crate) fn type_name(kind: SqObjectType) -> &'static str {
 	match kind {
 		SqObjectType::Null => "null",
 		SqObjectType::Integer => "an integer",

@@ -32,3 +32,8 @@ p("abs(-2147483648)", @() ::Math.abs(-2147483647 - 1));
 p("getAngleTo ne", @() ::Math.getAngleTo(::createVec(0, 0), ::createVec(3, 3)));
 p("getAngleTo w", @() ::Math.getAngleTo(::createVec(0, 0), ::createVec(-7, 0)));
 p("getAngleTo frac", @() ::Math.getAngleTo(::createVec(1.5, 2.25), ::createVec(-3.75, 8.5)));
+p("min(9, null)", @() ::Math.min(9, null));
+p("min(null, 9)", @() ::Math.min(null, 9));
+p("max(null, -5)", @() ::Math.max(null, -5));
+p("max(9, null) is large", @() ::Math.max(9, null) > 1000000);
+p("min(9, a string)", @() ::Math.min(9, "3"));
