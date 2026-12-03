@@ -8,11 +8,15 @@
 //! RNG (`rand`/`seedRandom`/`seedRandomString`) shares one [`Prng`] state, created
 //! once by the native installer and shared with `color.varyRGB`.
 
-use squirrel::{DynNumber, Native, Number, SQVM, SqStrongRef, SqTable, Truncating};
+use squirrel::{
+	DynNumber, FromArg, Native, Number, SQVM, SqObjectType, SqStrongRef, SqTable, Truncating,
+};
 
 use super::overload::{make_dispatcher, overload_key};
 use super::prng::Prng;
+use super::save::lenient::type_name;
 use super::vec::Vec2f;
+use crate::html_log::{self, Class};
 
 /// `Math.round`: in f32, add (or below zero subtract) 0.5 and truncate toward zero.
 fn round_f32(x: f64) -> i64 {
@@ -49,6 +53,49 @@ fn cvtt_i32(x: f32) -> i64 {
 	}
 }
 
+/// A `Math.min`/`max` argument: a number truncated, or any other value, which the original
+/// reads too (see [`min_max_args`]).
+struct AnyInt {
+	value: Option<i64>,
+	kind: SqObjectType,
+}
+
+impl FromArg for AnyInt {
+	const MASK: &'static str = ".";
+
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		let kind = value.kind();
+		let number = match kind {
+			SqObjectType::Integer => value.get_value::<i64>(vm),
+			SqObjectType::Float => value.get_value::<f64>(vm).map(|f| f as i64),
+			_ => None,
+		};
+		Ok(AnyInt {
+			value: number,
+			kind,
+		})
+	}
+}
+
+/// What `Math.min`/`max` compare. The original leaves a non-number's `Var<int>` unset: the
+/// second argument reads a stale address, a large positive number, and the first the
+/// second's value (probed: `min(9, null)` and `min(null, 9)` are 9, `max(9, null)` large).
+/// Legends' `getRosterTierCombat` passes `null` for an origin without a combat cap.
+fn min_max_args(native: &str, a: AnyInt, b: AnyInt) -> (i64, i64) {
+	let read = |arg: &AnyInt, unset: i64| {
+		arg.value.unwrap_or_else(|| {
+			let text = format!(
+				"{native} was given {} where it takes a number, read as the original does",
+				type_name(arg.kind)
+			);
+			html_log::engine(Class::Warning, "Math", &text);
+			unset
+		})
+	};
+	let b = read(&b, i64::from(i32::MAX));
+	(read(&a, b), b)
+}
+
 /// Register the `Math` table into the root, using the shared [`Prng`] for `rand`.
 pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 	// Build every closure first: `make_closure` borrows the VM mutably, so it must
@@ -81,11 +128,17 @@ pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 		// Integer variants: arguments truncate to i64, compare, return i64.
 		(
 			"min",
-			vm.make_closure(|a: DynNumber, b: DynNumber| a.as_i64().min(b.as_i64())),
+			vm.make_closure(|a: AnyInt, b: AnyInt| {
+				let (a, b) = min_max_args("Math.min", a, b);
+				a.min(b)
+			}),
 		),
 		(
 			"max",
-			vm.make_closure(|a: DynNumber, b: DynNumber| a.as_i64().max(b.as_i64())),
+			vm.make_closure(|a: AnyInt, b: AnyInt| {
+				let (a, b) = min_max_args("Math.max", a, b);
+				a.max(b)
+			}),
 		),
 		// Float variants.
 		(

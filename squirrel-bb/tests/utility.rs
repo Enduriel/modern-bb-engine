@@ -22,6 +22,9 @@ fn math_min_max_and_float_variants() {
 			assert(Math.min(3, 7) == 3);
 			assert(Math.min(3, 2.9) == 2);          // 2.9 -> 2, min(3,2) == 2
 			assert(typeof Math.max(1, 2) == "integer");
+			// a non-number reads as the original reads it: the first as the second, the second large
+			assert(Math.min(9, null) == 9 && Math.min(null, 9) == 9 && Math.max(null, -5) == -5);
+			assert(Math.max(9, "3") > 1000000);
 			// float variants keep floats
 			assert(Math.maxf(1.5, 2.25) == 2.25);
 			assert(Math.minf(1.5, 2.25) == 1.5);
