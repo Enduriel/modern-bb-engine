@@ -49,6 +49,15 @@ fn cvtt_i32(x: f32) -> i64 {
 	}
 }
 
+/// An integer argument of `min`/`max`/`abs`: a float truncates as `cvttss2si` of an f32,
+/// so one out of `i32` range or NaN is `i32::MIN` (probed: `max(1e10, 9)` is 9).
+fn int_arg(x: DynNumber) -> i64 {
+	match x {
+		DynNumber::Int(n) => n,
+		DynNumber::Float(f) => cvtt_i32(f as f32),
+	}
+}
+
 /// Register the `Math` table into the root, using the shared [`Prng`] for `rand`.
 pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 	// Build every closure first: `make_closure` borrows the VM mutably, so it must
@@ -78,14 +87,14 @@ pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 			let p = prng.clone();
 			vm.make_closure(move |text: &str| p.seed_str(text))
 		}),
-		// Integer variants: arguments truncate to i64, compare, return i64.
+		// Integer variants: arguments truncate (see `int_arg`), compare, return an integer.
 		(
 			"min",
-			vm.make_closure(|a: DynNumber, b: DynNumber| a.as_i64().min(b.as_i64())),
+			vm.make_closure(|a: DynNumber, b: DynNumber| int_arg(a).min(int_arg(b))),
 		),
 		(
 			"max",
-			vm.make_closure(|a: DynNumber, b: DynNumber| a.as_i64().max(b.as_i64())),
+			vm.make_closure(|a: DynNumber, b: DynNumber| int_arg(a).max(int_arg(b))),
 		),
 		// Float variants.
 		(
@@ -99,7 +108,14 @@ pub(crate) fn install(vm: &mut SQVM, prng: Prng) {
 		// abs is an integer function like min/max: a float truncates first, so
 		// abs(0.798) == 0 (probed 2026-10-13; the AI's armor-priority term relies on it).
 		// `absf` is the float one. The original binds the C runtime's `abs(int)`.
-		("abs", vm.make_closure(|x: DynNumber| x.as_i64().wrapping_abs())),
+		// A truncated float is an i32 there, so its abs wraps in i32: abs(1e10) is i32::MIN.
+		(
+			"abs",
+			vm.make_closure(|x: DynNumber| match x {
+				DynNumber::Int(n) => n.wrapping_abs(),
+				DynNumber::Float(_) => i64::from((int_arg(x) as i32).wrapping_abs()),
+			}),
+		),
 		("absf", vm.make_closure(|x: Number| x.0.abs())),
 		// ceil/floor return FLOATS in BB (verified: actor.updateOverlay does an
 		// unguarded `getHitpoints() / getHitpointsMax()` where getHitpointsMax() is

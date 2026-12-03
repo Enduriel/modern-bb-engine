@@ -22,6 +22,8 @@ fn math_min_max_and_float_variants() {
 			assert(Math.min(3, 7) == 3);
 			assert(Math.min(3, 2.9) == 2);          // 2.9 -> 2, min(3,2) == 2
 			assert(typeof Math.max(1, 2) == "integer");
+			// a float out of i32 range truncates to i32::MIN, as cvttss2si does
+			assert(Math.max(1e10, 9) == 9 && Math.min(-3e9, 0) == -2147483648 && Math.abs(1e10) == -2147483648);
 			// float variants keep floats
 			assert(Math.maxf(1.5, 2.25) == 2.25);
 			assert(Math.minf(1.5, 2.25) == 1.5);
