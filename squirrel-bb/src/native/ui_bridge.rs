@@ -180,11 +180,12 @@ fn disconnect_handle(vm: &SQVM, h: &JsHandle) {
 
 /// The data of `JSHandle.asyncCall`/`call`: plain data, what the UI's JSON can hold, at
 /// every depth (`SqStrongRef::plain_data_problem`): `null`, numbers, bools, strings, and
-/// tables with string keys and arrays of those. Anything else is an error naming where it
-/// is (`parameter 2: data.items[3].icon is a function`). The original sends a function,
-/// instance or weakref given as the data as `undefined`, leaves a table entry holding one
-/// out, drops a table's non-string keys, and crashes on one in an array (all probed in the
-/// original), all without an error.
+/// tables with string keys and arrays of those. A table entry holding anything else is left
+/// out, as the original does (Reforged's perk trees hold a function). Anything else is an
+/// error naming where it is (`parameter 2: data.items[3] is a function`). The original
+/// sends a function, instance or weakref given as the data as `undefined`, drops a table's
+/// non-string keys, and crashes on one in an array (all probed in the original), all
+/// without an error.
 struct UiData(SqStrongRef);
 
 impl FromArg for UiData {
