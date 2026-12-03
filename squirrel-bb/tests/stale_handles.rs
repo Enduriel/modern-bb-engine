@@ -92,6 +92,8 @@ fn battle_tiles_from_a_map_that_is_gone() {
 			v.Level = 2;
 			assert(v.Level == 2 && ::Tactical.getTileSquare(3, 3).Level == 2);
 			assert(v.getDistanceTo(w) == 1 && w.isSameTileAs(v.getNextTile(0)));
+			// Float coordinates truncate, as the original's.
+			assert(::Tactical.getTileSquare(3.7, 3.2).isSameTileAs(v));
 			"##,
 			"battle_tiles",
 		)

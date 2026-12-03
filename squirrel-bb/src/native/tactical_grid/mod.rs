@@ -31,7 +31,7 @@ pub(crate) mod zone;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use squirrel::{Number, SQVM, SqClass, SqStrongRef, SqTable};
+use squirrel::{Number, SQVM, SqClass, SqStrongRef, SqTable, Truncating};
 use crate::native::vec::{Position, TileCoords};
 
 use crate::module::FileReader;
@@ -764,8 +764,9 @@ impl TacticalGrid {
 		};
 		let get_tile_square = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, x: i64, y: i64| -> Result<SqStrongRef, String> {
-				let id = off_map::square_or_nearest(&g, vm, x, y)?;
+			// Hardened's map info passes float coordinates, taken truncated.
+			vm.make_closure(move |vm: &SQVM, x: Truncating, y: Truncating| -> Result<SqStrongRef, String> {
+				let id = off_map::square_or_nearest(&g, vm, x.0, y.0)?;
 				tile_handle(&g, vm, id).ok_or_else(|| "getTileSquare: no tile class".to_string())
 			})
 		};
