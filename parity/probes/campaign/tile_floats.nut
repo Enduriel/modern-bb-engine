@@ -1,6 +1,6 @@
 // mode: campaign seed=tilefloats
-// Tactical.getTileSquare given floats, in a battle against bandits, the AI paused: which tile
-// the original takes (Hardened's map info passes it Math.ceil's floats). A group of its own:
+// Tactical.getTileSquare and getTile(x, y) given floats, in a battle against bandits, the AI
+// paused: which tile the original takes (Hardened's map info passes them Math.ceil's floats). A group of its own:
 // it fights, and waits (`BbProbe.DeferDone`).
 
 ::BbProbe.DeferDone = true;
@@ -47,6 +47,9 @@
 			P.p("getTileSquare(10.7, 12.2)", @() at(::Tactical.getTileSquare(10.7, 12.2)));
 			P.p("getTileSquare(10.5, 12.5)", @() at(::Tactical.getTileSquare(10.5, 12.5)));
 			P.p("getTileSquare(10.99, 12.99)", @() at(::Tactical.getTileSquare(10.99, 12.99)));
+			P.p("getTile(10, 12)", @() at(::Tactical.getTile(10, 12)));
+			P.p("getTile(10.7, 12.2)", @() at(::Tactical.getTile(10.7, 12.2)));
+			P.p("getTile(10.5, 12.99)", @() at(::Tactical.getTile(10.5, 12.99)));
 		}
 		else P.p("battle", @() "ERROR the battle never began");
 		::BbProbe.done();

@@ -4,3 +4,6 @@ PROBE getTileSquare(10.0, 12.0) = string 10,12
 PROBE getTileSquare(10.7, 12.2) = string 10,12
 PROBE getTileSquare(10.5, 12.5) = string 10,12
 PROBE getTileSquare(10.99, 12.99) = string 10,12
+PROBE getTile(10, 12) = string 10,17
+PROBE getTile(10.7, 12.2) = string 10,17
+PROBE getTile(10.5, 12.99) = string 10,17

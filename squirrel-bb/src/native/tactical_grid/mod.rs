@@ -787,7 +787,8 @@ impl TacticalGrid {
 		};
 		let get_tile_2 = {
 			let g = self.grid.clone();
-			vm.make_closure(move |vm: &SQVM, q: i64, r: i64| -> Result<SqStrongRef, String> {
+			// Float coordinates too, as getTileSquare.
+			vm.make_closure(move |vm: &SQVM, Truncating(q): Truncating, Truncating(r): Truncating| -> Result<SqStrongRef, String> {
 				let id = g.borrow().idx_axial(q, r).ok_or_else(|| format!("getTile: ({q}, {r}) is off the map"))?;
 				tile_handle(&g, vm, id).ok_or_else(|| "getTile: no tile class".to_string())
 			})

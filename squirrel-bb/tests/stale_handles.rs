@@ -94,6 +94,7 @@ fn battle_tiles_from_a_map_that_is_gone() {
 			assert(v.getDistanceTo(w) == 1 && w.isSameTileAs(v.getNextTile(0)));
 			// Float coordinates truncate, as the original's.
 			assert(::Tactical.getTileSquare(3.7, 3.2).isSameTileAs(v));
+			assert(::Tactical.getTile(3.7, 4.9).isSameTileAs(::Tactical.getTile(3, 4)));
 			"##,
 			"battle_tiles",
 		)
