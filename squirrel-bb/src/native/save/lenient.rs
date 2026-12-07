@@ -1,5 +1,6 @@
 //! The save stream's string and bool parameters (`writeString`, `writeBool`), which take
-//! any value as the original's take it, with a warning when it isn't a string or a bool.
+//! any value as the original's take it, with a warning when it isn't a string or a bool, and
+//! its number parameters, which take a string as 0 (verified in the original).
 //!
 //! Every other native checks its arguments' types, but vanilla's own `tag_collection`
 //! (every entity's and the world's `Flags`) saves any flag value that isn't an integer,
@@ -11,7 +12,7 @@
 //! (`Var<bool>`, `0x586df0`) is `sq_tobool`: null, 0, 0.0 and false are false, every other
 //! value true.
 
-use squirrel::{FromArg, SQVM, SqObjectType, SqStrongRef, SqText};
+use squirrel::{DynNumber, FromArg, SQVM, SqObjectType, SqStrongRef, SqText};
 
 use crate::html_log::{self, Class};
 
@@ -58,6 +59,27 @@ impl FromArg for AnyBool {
 			_ => true,
 		};
 		Ok(AnyBool { value: truth, kind })
+	}
+}
+
+/// A number argument as the original's number parameters read it: a string is 0.
+pub(crate) struct AnyNumber {
+	pub value: DynNumber,
+	pub kind: SqObjectType,
+}
+
+impl FromArg for AnyNumber {
+	const MASK: &'static str = ".";
+
+	fn from_arg(vm: &SQVM, value: SqStrongRef) -> Result<Self, String> {
+		let kind = value.kind();
+		let value = match kind {
+			SqObjectType::Integer => DynNumber::Int(value.get_value::<i64>(vm).unwrap_or(0)),
+			SqObjectType::Float => DynNumber::Float(value.get_value::<f64>(vm).unwrap_or(0.0)),
+			SqObjectType::String => DynNumber::Int(0),
+			_ => return Err(format!("invalid type {} ; expected: 'integer|float'", type_name(kind))),
+		};
+		Ok(AnyNumber { value, kind })
 	}
 }
 

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use squirrel::{ClassBuilder, DynNumber, Number, Retained, SQVM, SqBytes, SqClass, SqObjectType, SqStrongRef, Variadic};
 
-use super::lenient::{self, AnyBool, AnyText};
+use super::lenient::{self, AnyBool, AnyNumber, AnyText};
 pub(crate) use super::meta::Meta;
 use super::meta::local_date;
 
@@ -211,6 +211,14 @@ fn text(s: SqBytes) -> String {
 /// so a float is truncated as `cvttss2si` of an `f32` does, out of range or NaN giving
 /// -2147483648 (probed 2026-10-20: `writeU16(1e10)` writes 0, `writeI32(1e10)`
 /// -2147483648).
+/// The number a number parameter writes, with a warning for a string's 0.
+fn number(native: &str, v: AnyNumber) -> DynNumber {
+	if v.kind == SqObjectType::String {
+		lenient::warn(native, v.kind, "a number", "0");
+	}
+	v.value
+}
+
 fn int(n: DynNumber) -> i64 {
 	match n {
 		DynNumber::Int(i) => i,
@@ -242,13 +250,13 @@ impl StreamClasses {
 			.build(vm);
 
 		let out = ClassBuilder::<OutStream>::new("SaveOutputStream")
-			.method("writeU8", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u8(int(v) as u8))
-			.method("writeI8", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u8(int(v) as i8 as u8))
-			.method("writeU16", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u16(int(v) as u16))
-			.method("writeI16", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u16(int(v) as i16 as u16))
-			.method("writeU32", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u32(int(v) as u32))
-			.method("writeI32", |s: &mut OutStream, v: DynNumber| s.writer.borrow_mut().u32(int(v) as i32 as u32))
-			.method("writeF32", |s: &mut OutStream, v: Number| s.writer.borrow_mut().f32(v.0 as f32))
+			.method("writeU8", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u8(int(number("writeU8", v)) as u8))
+			.method("writeI8", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u8(int(number("writeI8", v)) as i8 as u8))
+			.method("writeU16", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u16(int(number("writeU16", v)) as u16))
+			.method("writeI16", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u16(int(number("writeI16", v)) as i16 as u16))
+			.method("writeU32", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u32(int(number("writeU32", v)) as u32))
+			.method("writeI32", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().u32(int(number("writeI32", v)) as i32 as u32))
+			.method("writeF32", |s: &mut OutStream, v: AnyNumber| s.writer.borrow_mut().f32(number("writeF32", v).as_f64() as f32))
 			.method("writeBool", |s: &mut OutStream, v: AnyBool| {
 				if v.kind != SqObjectType::Bool {
 					lenient::warn("writeBool", v.kind, "a bool", &v.value.to_string());

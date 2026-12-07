@@ -64,7 +64,7 @@ fn storages_round_trip_like_the_original() {
 
 /// `writeString` and `writeBool` take any value, converted as the original's do (with a
 /// warning), as vanilla's flags save a null or table value with `writeString`; the
-/// metadata's strings and the number writes are typed.
+/// metadata's strings are typed; the number writes take a string as 0.
 #[test]
 fn string_and_bool_writes_convert_any_value() {
 	let engine = Engine::new(NoScripts);
@@ -75,12 +75,10 @@ fn string_and_bool_writes_convert_any_value() {
 			w.beginWrite();
 			w.writeString(null); w.writeString({ A = 1 }); w.writeString(2.5); w.writeString("ok");
 			w.writeBool(null); w.writeBool({}); w.writeBool(0); w.writeBool(true);
-			foreach (bad in [@() w.writeU8("x"), @() w.getMetaData().setString("k", null)])
-			{
-				local raised = false;
-				try { bad(); } catch (e) { raised = true; }
-				assert(raised);
-			}
+			w.writeU8("x"); w.writeF32("1.5");
+			local raised = false;
+			try { w.getMetaData().setString("k", null); } catch (e) { raised = true; }
+			assert(raised);
 			w.endWrite();
 
 			local r = ::PersistenceManager.loadStorage("bb_probe_lenient");
@@ -94,6 +92,8 @@ fn string_and_bool_writes_convert_any_value() {
 			assert(r.readBool() == true);
 			assert(r.readBool() == false);
 			assert(r.readBool() == true);
+			assert(r.readU8() == 0);
+			assert(r.readF32() == 0.0);
 			r.endRead();
 			::PersistenceManager.deleteStorages();
 			"#,
