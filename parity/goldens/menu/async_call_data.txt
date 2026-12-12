@@ -1,0 +1,4 @@
+# captured 2026-12-03 from Battle Brothers 1.5.2.3 (vanilla + Modern Hooks)
+PROBE a function in a table = string sent
+PROBE a function in a table in an array = string sent
+PROBE an instance in a nested table = string sent

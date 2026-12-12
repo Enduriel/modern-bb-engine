@@ -600,11 +600,14 @@ mod tests {
 			assert!(error.contains("parameter 2 has an invalid type"), "{bad}: {error}");
 		}
 		assert_eq!(page.ran.borrow().len(), sent, "nothing was sent");
-		// At every depth.
-		let error = vm.run_script(r#"::h.asyncCall("setData", { items = [1, { icon = ::h }] });"#, "t").expect_err("nested instance");
-		assert!(error.contains("parameter 2: data.items[1].icon is an instance"), "{error}");
+		// In an array, at every depth (the original crashes).
+		let error = vm.run_script(r#"::h.asyncCall("setData", { items = [1, { icons = [::h] }] });"#, "t").expect_err("nested instance");
+		assert!(error.contains("parameter 2: data.items[1].icons[0] is an instance"), "{error}");
 		assert_eq!(page.ran.borrow().len(), sent, "nothing was sent");
 		vm.run_script(r#"::h.asyncCall("setData", [1, "a", null, true, { x = 2.5 }]);"#, "t").expect("JSON data");
+		// A table's entry holding one is left out, as the original leaves it.
+		vm.run_script(r#"::h.asyncCall("setData", [{ id = "x", icon = ::h, verify = function () {} }]);"#, "t").expect("left out");
+		assert_eq!(page.ran.borrow().last().map(String::as_str), Some(r#"["t","callFromSQ","WorldScreen","","setData",[{"id":"x"}]]"#));
 		bridge.clear();
 	}
 
